@@ -1,7 +1,7 @@
 #include "m3/qt/editor.h"
 #include "mindmap_controller.h"
 #include "mindmap_view.h"
-#include "emoji_line_edit.h"
+#include <m3/qt/emoji_line_edit.h>
 #include <QAbstractItemView>
 #include <QAction>
 #include <QActionGroup>

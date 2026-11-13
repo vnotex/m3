@@ -69,6 +69,16 @@ The editor's QWidget focus proxy is its canvas. Hosts can call `setFocus()` to r
 keyboard commands without changing selection or camera; property inputs still take focus
 when explicitly edited.
 
+`<m3/qt/emoji_line_edit.h>` also exposes `m3::qt::EmojiLineEdit` independently of a mind map,
+through the same `m3::qt_editor` target. It owns its resource initialization, including in static
+builds. Floating mode completes the comma-separated entry at the caret; Embedded mode supplies
+`pickerWidget()` for the host layout, retaining the same catalog, search and keyboard behavior.
+`emojiSelected(const QString &glyph)` reports a confirmed catalog choice after the native text
+update and `textChanged`; typing, pasting and cancellation do not confirm. A single-icon host
+should persist the signal's glyph, not the input's comma-separated search text. The host owns
+its dialog, removal action, persistence and stale/read-only admission. As with ordinary Qt
+inputs, use `deleteLater()` when disposing widgets from native selection/text-change signals.
+
 ### Build and deploy the host
 Build/install m3 with `M3_BUILD_QT=ON`; the demo is optional (`M3_BUILD_QT_DEMO=OFF` for library-only builds). Add the m3 install prefix and a compatible Qt kit to the host's `CMAKE_PREFIX_PATH` (or set `m3_DIR` and `Qt6_DIR`). A standalone application's `CMakeLists.txt` can be:
 

@@ -1,5 +1,6 @@
 #ifndef M3_QT_EDITOR_H
 #define M3_QT_EDITOR_H
+#include <m3/qt/export.h>
 #include <QByteArray>
 #include <QImage>
 #include <QString>
@@ -18,14 +19,6 @@ class QMimeData;
 class QPainter;
 class QPlainTextEdit;
 class QRectF;
-
-#ifdef M3_QT_STATIC
-#define M3_QT_API
-#elif defined(M3_QT_BUILD_DLL)
-#define M3_QT_API Q_DECL_EXPORT
-#else
-#define M3_QT_API Q_DECL_IMPORT
-#endif
 
 // Qt C++ ABI: hosts supply QApplication on the GUI thread and a matching Qt kit.
 // Enable M3_BUILD_QT, then find_package(m3 COMPONENTS qt_editor) and link m3::qt_editor.

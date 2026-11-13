@@ -28,6 +28,8 @@ endif()
 target_sources(m3qt PRIVATE
     ${M3_QM_FILES}
     ../../include/m3/qt/editor.h
+    ../../include/m3/qt/emoji_line_edit.h
+    ../../include/m3/qt/export.h
     presentation.h
     mindmap_controller.h
     mindmap_controller.cpp
@@ -36,7 +38,6 @@ target_sources(m3qt PRIVATE
     editor.cpp
     html_export.h
     html_export.cpp
-    emoji_line_edit.h
     emoji_line_edit.cpp
     m3_resources.qrc)
 add_library(m3::qt_editor ALIAS m3qt)
@@ -63,7 +64,10 @@ if(M3_INSTALL)
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(FILES ${M3_QM_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/m3/translations)
-    install(FILES ../../include/m3/qt/editor.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/m3/qt)
+    install(FILES ../../include/m3/qt/editor.h
+        ../../include/m3/qt/emoji_line_edit.h
+        ../../include/m3/qt/export.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/m3/qt)
     install(EXPORT m3QtTargets NAMESPACE m3:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/m3)
 endif()
 

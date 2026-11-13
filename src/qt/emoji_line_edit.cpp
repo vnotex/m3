@@ -1,4 +1,4 @@
-#include "emoji_line_edit.h"
+#include <m3/qt/emoji_line_edit.h>
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QComboBox>
@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QResource>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -22,6 +23,10 @@
 #include <QVBoxLayout>
 #include <QVector>
 #include <algorithm>
+
+static void initializeM3Resources() {
+    Q_INIT_RESOURCE(m3_resources);
+}
 
 namespace m3::qt {
 namespace {
@@ -398,6 +403,7 @@ bool within(QWidget *child, QWidget *parent) {
 }
 }
 EmojiLineEdit::EmojiLineEdit(QWidget *parent, PickerMode mode) : QLineEdit(parent), mode(mode) {
+    initializeM3Resources();
     connect(this, &QLineEdit::textChanged, this, [this] {
         if (!inserting && hasFocus()) showPopup();
     });
@@ -607,9 +613,10 @@ void EmojiLineEdit::chooseCurrent() {
         if (start >= range.first && end <= range.second) range = {start, end};
     }
     const QString replacement = glyph + (range.second == text().size() ? QStringLiteral(", ") : QString());
-    if (mode == PickerMode::Floating) dismissPopup();
-    inserting = true;
     QPointer<EmojiLineEdit> guard(this);
+    if (mode == PickerMode::Floating) dismissPopup();
+    if (!guard) return;
+    inserting = true;
     setSelection(range.first, range.second - range.first);
     if (!guard) return;
     // One native edit: preserves undo and the host's synchronous textChanged contract.
@@ -620,6 +627,7 @@ void EmojiLineEdit::chooseCurrent() {
         setFocus(Qt::OtherFocusReason);
         if (guard) showPopup();
     }
+    if (guard) emit emojiSelected(glyph);
 }
 void EmojiLineEdit::focusInEvent(QFocusEvent *event) {
     QLineEdit::focusInEvent(event);
