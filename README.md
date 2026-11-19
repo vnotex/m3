@@ -144,7 +144,7 @@ Tag outlines use a fixed 40% of the palette's text color over the tag's base bac
 including the text color's alpha, without the node-stroke contrast adjustment. Tag text
 and fill remain theme-derived even on custom-colored nodes. Native and exported maps match.
 
-A node with a URL shows a chain-link indicator (Lucide `link`) beside its topic. Clicking it emits `nodeLinkActivated`; the host decides how to open the URL. The expansion button, create-link button and URL indicator share a 20×20 logical-pixel box at 100% zoom and scale together with the node.
+A node with a URL shows a chain-link indicator (Lucide `link`) beside its topic. Clicking it emits `nodeLinkActivated`; the host decides how to open the URL. Nodes with a nonempty note show a Lucide `sticky-note` indicator immediately left of the URL indicator, or at the right of their content when no URL is set. The expansion button, create-link button, note indicator and URL indicator share a 20×20 logical-pixel box at 100% zoom and scale together with the node.
 
 Right-click a node's URL indicator for **Open Link**, followed by **Copy Link**. Open Link emits `nodeLinkActivated(nodeId, url, fromContextMenu)` with the clicked node, the same resolved URL as clicking the indicator, and `fromContextMenu = true` (false for indicator clicks). Hosts use the origin to choose opening behavior while retaining their security policy. Copy Link copies the stored URL verbatim, including relative paths, without opening it. Both work in read-only maps and do not depend on which node is selected. Node bodies, empty canvas, cross-links and multi-selections retain their usual context menus.
 

@@ -200,31 +200,26 @@ public:
             p->setBrush(fill);
             p->drawRoundedRect(boundingRect(), 3, 3);
         }
-        // Lucide: https://lucide.dev/icons/scroll-text; notice: third_party/lucide/LICENSE.
+        // Lucide: https://lucide.dev/icons/sticky-note; notice: third_party/lucide/LICENSE.
         static const QPainterPath glyph = [] {
             QPainterPath path;
-            path.moveTo(15, 12);
-            path.lineTo(10, 12);
-            path.moveTo(15, 8);
-            path.lineTo(10, 8);
-            path.moveTo(19, 17);
-            path.lineTo(19, 5);
-            path.arcTo(QRectF(15, 3, 4, 4), 0, 90);
-            path.lineTo(4, 3);
-            path.moveTo(8, 21);
-            path.lineTo(20, 21);
-            path.arcTo(QRectF(18, 17, 4, 4), 270, 90);
-            path.lineTo(22, 18);
-            path.arcTo(QRectF(20, 17, 2, 2), 0, 90);
-            path.lineTo(11, 17);
-            path.arcTo(QRectF(10, 17, 2, 2), 90, 90);
-            path.lineTo(10, 19);
-            path.arcTo(QRectF(6, 17, 4, 4), 0, -180);
-            path.lineTo(6, 5);
-            path.arcTo(QRectF(2, 3, 4, 4), 0, 180);
-            path.lineTo(2, 7);
-            path.arcTo(QRectF(2, 6, 2, 2), 180, 90);
-            path.lineTo(6, 8);
+            path.moveTo(21, 9);
+            path.arcTo(QRectF(16.2000072171, 6.5941142466, 4.8, 4.8),
+                       -0.1405121527, 45.2438482150);
+            path.lineTo(16.706, 3.706);
+            path.arcTo(QRectF(12.6058857534, 2.9999927829, 4.8, 4.8),
+                       44.8966639377, 45.2438482150);
+            path.lineTo(5, 3);
+            path.arcTo(QRectF(3, 3, 4, 4), 90, 90);
+            path.lineTo(3, 19);
+            path.arcTo(QRectF(3, 17, 4, 4), 180, 90);
+            path.lineTo(19, 21);
+            path.arcTo(QRectF(17, 17, 4, 4), 270, 90);
+            path.closeSubpath();
+            path.moveTo(15, 3);
+            path.lineTo(15, 8);
+            path.arcTo(QRectF(15, 7, 2, 2), 180, 90);
+            path.lineTo(21, 9);
             return path;
         }();
         p->save();
