@@ -974,12 +974,14 @@ public:
     MindMapEditor *host;
     EditorConfig config;
     MindMapView *view;
+    QPointer<QWidget> canvasViewport;
     MindMapController *controller;
     QLabel *error;
     QAction *addChild, *addSibling, *addSiblingBefore, *editSelection, *deleteSelection, *toggleExpanded, *move, *up, *down;
     QAction *rootSelection, *clearSelectionAction, *editLink, *toggleProperties, *copySelection, *pasteSelection;
     QAction *addOrphan, *detachNode;
     QAction *undoAction, *redoAction;
+    QAction *activateNodeAction = nullptr;
     QAction *boldAction = nullptr, *italicAction = nullptr;
     QList<QAction *> nodeNavigation;
     QPointer<NodePropertiesPanel> properties;
@@ -1018,6 +1020,14 @@ public:
     }
     bool canEditNode() const {
         return host->isEnabled() && !controller->isReadOnly() && !controller->selectedNodeId().isEmpty();
+    }
+    bool canActivateNode() const {
+        return canvasViewport && host->isEnabled() && host->isVisible() && view->isEnabled() && view->isVisible() &&
+            canvasViewport->isEnabled() && canvasViewport->isVisible() && !topicEditing &&
+            !controller->selectedNodeId().isEmpty();
+    }
+    void updateNodeActivation() {
+        if (activateNodeAction) activateNodeAction->setEnabled(canActivateNode());
     }
     bool canFormat() const { return canEditNode() && !controller->topicOnly(); }
     FormattingBinding formattingBinding() const {
@@ -1229,6 +1239,9 @@ public:
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
         const QPointer<MindMapEditor> guard(host);
+        if ((watched == host || watched == view || watched == canvasViewport) &&
+            (event->type() == QEvent::Show || event->type() == QEvent::Hide ||
+             event->type() == QEvent::EnabledChange)) updateNodeActivation();
         if (watched == host) {
             if (event->type() == QEvent::Hide) invalidateFormatting();
             else if (event->type() == QEvent::EnabledChange) {
@@ -1346,6 +1359,12 @@ public:
         QObject::connect(result, &QAction::triggered, host, [this, result, command = std::move(command)] {
             const QPointer<MindMapEditor> guard(host);
             if (!result->isEnabled()) { syncFormatting(); return; }
+            if (result == activateNodeAction) {
+                QWidget *focus = QApplication::focusWidget();
+                if (canActivateNode() && (focus == view || focus == view->viewport()) &&
+                    !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) command();
+                return; // A host hook may reload or destroy the editor; never accept a draft here.
+            }
             if (result->objectName() == QStringLiteral("copy")) {
                 if (const auto text = selectedInputText()) {
                     QApplication::clipboard()->setText(*text);
@@ -1423,6 +1442,7 @@ public:
         addChild->setEnabled(writable && node);
         addSibling->setEnabled(writable && node); addSiblingBefore->setEnabled(writable && node);
         for (auto *action : nodeNavigation) action->setEnabled(node);
+        updateNodeActivation();
         for (auto *action : nodeEditingActions) {
             const bool panelAvailable = properties || action->objectName() == QStringLiteral("editTopic") ||
                 action->objectName() == QStringLiteral("editTags") ||
@@ -1586,8 +1606,12 @@ public:
         auto *layout = new QVBoxLayout(editor);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
-        view = new MindMapView(editor);
-        QObject::connect(view, &MindMapView::topicEditingChanged, this, [this](bool editing) { topicEditing = editing; });
+        view = new MindMapView(editor, config.showTreeEdges);
+        canvasViewport = view->viewport();
+        QObject::connect(view, &MindMapView::topicEditingChanged, this, [this](bool editing) {
+            topicEditing = editing;
+            updateNodeActivation();
+        });
         view->setStyle(config.style);
         error = new QLabel(editor);
         error->setTextFormat(Qt::PlainText); error->setWordWrap(true); error->hide();
@@ -1611,6 +1635,10 @@ public:
             if (controller->selectedLinkId().isEmpty())
                 view->beginTopicEdit(controller->selectedNodeId(), config.shortcuts.acceptTopic);
             else view->beginLinkTopicEdit(controller->selectedLinkId(), config.shortcuts.acceptTopic);
+        });
+        activateNodeAction = action("activateNode", tr("Activate node"), config.shortcuts.activateNode, [this] {
+            const QString id = controller->selectedNodeId();
+            host->onNodeActivated(id);
         });
         deleteSelection = action("deleteSelection", tr("Delete"), config.shortcuts.deleteSelection, [this] {
             const auto link = controller->selectedLinkId();
@@ -1892,7 +1920,18 @@ public:
         QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, editor, [this] { updateActions(); });
         QObject::connect(view, &MindMapView::nodePicked, controller, &MindMapController::selectNode);
         QObject::connect(view, &MindMapView::nodeSelectionToggled, controller, &MindMapController::toggleNodeSelection);
-        QObject::connect(view, &MindMapView::nodeClicked, editor, &MindMapEditor::nodeClicked);
+        QObject::connect(view, &MindMapView::nodeClicked, editor, [this](const QString &id, bool dispatchHook) {
+            const QPointer<MindMapEditor> guard(host);
+            const quint64 revision = controller->revision();
+            const quint64 generation = view->interactionGeneration();
+            emit host->nodeClicked(id);
+            if (guard && dispatchHook && controller->revision() == revision &&
+                view->interactionGeneration() == generation && canActivateNode() &&
+                controller->selectedNodeId() == id) host->onNodeClicked(id);
+        });
+        QObject::connect(view, &MindMapView::nodeDoubleClicked, editor, [this](const QString &id) {
+            if (canActivateNode() && controller->selectedNodeId() == id) host->onNodeDoubleClicked(id);
+        });
         QObject::connect(view, &MindMapView::noteEditRequested, editor, [this](const QString &id) {
             if (canFormat() && controller->selectedNodeId() == id) host->onEditNote(id);
         });
@@ -2046,6 +2085,12 @@ void MindMapEditor::insertFromMimeData(const QString &nodeId, const QMimeData *s
     updateNode(nodeId, QJsonDocument(patch).toJson(QJsonDocument::Compact));
 }
 QPlainTextEdit *MindMapEditor::createNoteEditor(QWidget *parent) { return new QPlainTextEdit(parent); }
+void MindMapEditor::onNodeClicked(const QString &) {}
+void MindMapEditor::onNodeDoubleClicked(const QString &nodeId) {
+    if (d->canActivateNode() && !isReadOnly() && d->controller->selectedNodeId() == nodeId)
+        d->editSelection->trigger();
+}
+void MindMapEditor::onNodeActivated(const QString &) {}
 void MindMapEditor::onEditNote(const QString &nodeId) {
     if (!d->canFormat() || d->controller->selectedNodeId() != nodeId || !d->properties) return;
     const QPointer<MindMapEditor> guard(this);

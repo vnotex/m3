@@ -90,6 +90,18 @@ folding, dragging, decorations and other controls do not emit it. A hidden/disab
 or interrupted gesture is cancelled. The synchronous GUI-thread receiver may replace the
 document or destroy the editor; navigation/file policy remains the host's responsibility.
 
+Subclasses customize node gestures through protected `onNodeClicked(nodeId)`,
+`onNodeDoubleClicked(nodeId)` and `onNodeActivated(nodeId)` hooks after native selection.
+The public `nodeClicked` observation fires first; replacing/deleting the editor there cancels
+the hook. Group-collapse clicks retain that observation but do not invoke a hook. Controls,
+modified clicks, drags and selection/navigation APIs never invoke node hooks. Double-clicks
+reach overrides even read-only; the default edits a writable topic. The first single release
+is immediate, followed by one double hook unless that callback retires/replaces the view.
+`activateNode` is a read-only-safe canvas command with an empty default shortcut list. A
+navigation-only host can clear `shortcuts.addSibling`/`addSiblingBefore` and bind
+`shortcuts.activateNode` to Return and Enter. Inline topics, property inputs and popups keep
+their own Return handling. Ordinary maps retain Enter-to-add and F2-to-edit behavior.
+
 `focusNode(nodeId)` accepts any inline draft, then reveals/selects and centers the requested
 node in a shown, enabled editor at its current zoom and gives the canvas keyboard focus.
 It works read-only, opens collapsed ancestors and does not emit `nodeClicked`. Unlike the
@@ -104,6 +116,12 @@ each tree starts its children at `1.`, with nested labels such as `1.1. Topic`. 
 `EditorConfig::autoSectionNumbering` or choose `sectionNumberPattern` (`1.1`, `1.1.`, `1.1)`).
 `setSectionNumbering(enabled, pattern)` changes both live. Numbers are display-only, including
 in the HTML visual map: stored topics, inline edits and semantic exports remain unchanged.
+
+`EditorConfig::showTreeEdges` defaults to `true`. Set it to `false` at construction for a
+cross-link-only presentation: the canvas, `renderMap()` and HTML omit tree strokes, while
+balanced placement, parent relationships, node borders, selection and keyboard hierarchy
+remain intact. Directed, reciprocal, parallel and self cross-links are unchanged. This is
+editor-local presentation policy, not a different layout or persisted document field.
 
 Shift-click or Ctrl-click nodes to toggle them in a multi-selection. A plain click selects one node; Escape or an empty-space click clears the selection. With multiple nodes selected, **Delete** is the only mutating action: properties and editing handles are hidden, and right-clicking a selected member offers Delete and Copy. Deletion asks once, removes selected subtrees and their incident links, and counts overlapping ancestor/descendant selections once. Delete is disabled if the root is selected. Hosts can query `selectedNodeIds()`; `selectedNodeId()` is empty for a multi-selection, and `selectionChanged` still fires for every membership change.
 

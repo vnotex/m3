@@ -27,7 +27,7 @@ struct PreparedScene {
 class MindMapView : public QGraphicsView {
     Q_OBJECT
 public:
-    explicit MindMapView(QWidget *parent = nullptr);
+    explicit MindMapView(QWidget *parent = nullptr, bool showTreeEdges = true);
     ~MindMapView() override;
     void setStyle(const EditorConfig::Style &style);
     void beginTopicEdit(const QString &id, const QList<QKeySequence> &acceptShortcuts);
@@ -38,6 +38,7 @@ public:
     void setMimeDataPredicate(MimeDataPredicate predicate);
     bool finishTopicEdit(bool commit, bool restoreFocus = false, bool keepEditing = false);
     bool hasPendingEdit() const { return pendingEdit; }
+    quint64 interactionGeneration() const { return gestureGeneration; }
     void setReadOnly(bool value);
     void setBasicMode(bool value);
     void setSourceOutlineMode(bool value);
@@ -75,7 +76,8 @@ signals:
     void topicEditingChanged(bool editing);
     void nodePicked(const QString &id);
     void nodeSelectionToggled(const QString &id);
-    void nodeClicked(const QString &nodeId);
+    void nodeClicked(const QString &nodeId, bool dispatchHook);
+    void nodeDoubleClicked(const QString &nodeId);
     void nodeLinkActivated(const QString &nodeId, const QString &url);
     void noteEditRequested(const QString &nodeId);
     void nodeImageActivated(const QString &nodeId, const QImage &image);
@@ -110,10 +112,13 @@ private:
     QString resolvedFontFamily;
     void applyStyleFont();
     bool readOnly = false;
+    const bool showTreeEdges;
     bool basicMode = false, sourceOutlineMode = false, sourceEditBusy = false;
     Qt::MouseButton panning = Qt::NoButton;
     QSet<QString> selectedNodes;
     bool suppressNodeDoubleClick = false;
+    // Control clicks may synchronously move/rebuild nodes beneath the second press.
+    std::optional<QPoint> nonBodyClickPosition;
     std::optional<QPoint> pointerPosition;
     bool pendingFit = false;
     std::optional<QPointF> pendingCenter;

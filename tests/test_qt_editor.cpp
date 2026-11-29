@@ -107,6 +107,29 @@ public:
         : Editor(config, parent) {}
 };
 
+class NodeGestureEditor : public RawLabelEditor {
+public:
+    using RawLabelEditor::RawLabelEditor;
+    QStringList clicks, doubles, activations;
+    std::function<void()> clicked, doubleClicked, activated;
+protected:
+    void onNodeClicked(const QString &id) override {
+        clicks.append(id);
+        const auto callback = clicked;
+        if (callback) callback();
+    }
+    void onNodeDoubleClicked(const QString &id) override {
+        doubles.append(id);
+        const auto callback = doubleClicked;
+        if (callback) callback();
+    }
+    void onNodeActivated(const QString &id) override {
+        activations.append(id);
+        const auto callback = activated;
+        if (callback) callback();
+    }
+};
+
 // A real QTextDocument host for the native transaction boundary. It models source
 // headings as Markdown blocks; only the changed block interval is edited, in one
 // QTextDocument undo group. No JSON diff, source rollback or independent undo stack.
@@ -1869,6 +1892,43 @@ static void html_edges_case() {
         else if (direction == Editor::LayoutDirection::Outline) CHECK(alpha.top() > root.bottom() && alpha.left() > root.left());
     }
     CHECK(hasLeader);
+    {
+        RawLabelConfig graphConfig = config;
+        graphConfig.showTreeEdges = false;
+        RawLabelEditor graph(graphConfig);
+        htmlAppearance(graph);
+        CHECK(graph.loadJson(encoded(linked)));
+        graph.setReadOnly(true);
+        showEditor(graph);
+        QSignalSpy changed(&graph, &Editor::documentChanged);
+        for (const auto direction : {Editor::LayoutDirection::Balanced, Editor::LayoutDirection::Left,
+                                     Editor::LayoutDirection::Right, Editor::LayoutDirection::Outline}) {
+            CHECK(editor.setLayoutDirection(direction) && graph.setLayoutDirection(direction));
+            editor.clearSelection();
+            graph.clearSelection();
+            const HtmlPage ordinary(editor.toHtml()), hidden(graph.toHtml());
+            CHECK(!ordinary.classes(QStringLiteral("m3-tree-edge")).empty());
+            CHECK(hidden.classes(QStringLiteral("m3-tree-edge")).empty());
+            compareHtmlScene(graph, hidden);
+            CHECK(hidden.classes(QStringLiteral("m3-cross-link")).size() == linked.at("crossLinks").size());
+            CHECK(hidden.classes(QStringLiteral("m3-link-arrow")).size() == 8);
+            CHECK(hidden.articleIds() == hierarchy);
+            for (const auto &node : linked.at("nodes")) {
+                const QString topic = qs(node.at("topic"));
+                CHECK(topicRect(graph, topic) == topicRect(editor, topic));
+            }
+            CHECK(graph.selectNode(QStringLiteral("a")));
+            shortcut(graph, Qt::Key_Left);
+            CHECK(graph.selectedNodeId() == QStringLiteral("r"));
+            CHECK(graph.selectLink(QStringLiteral("forward")));
+            CHECK(graph.selectedLinkId() == QStringLiteral("forward"));
+            CHECK(graph.setExpanded(QStringLiteral("a"), false));
+            CHECK(texts(graph, QStringLiteral("Delta")).isEmpty());
+            CHECK(graph.setExpanded(QStringLiteral("a"), true));
+            CHECK(topicRect(graph, QStringLiteral("Delta")) == topicRect(editor, QStringLiteral("Delta")));
+        }
+        CHECK(exported(graph) == exported(editor) && changed.isEmpty());
+    }
     auto chain = [](int count) {
         Json result{{"schemaVersion", 1}, {"rootId", "n0"}, {"nodes", Json::array()}};
         for (int i = 0; i < count; ++i) {
@@ -3911,6 +3971,53 @@ static void balanced_clockwise_case() {
 }
 
 static void render_case() {
+    {
+        const QByteArray tree = QByteArrayLiteral(R"({"schemaVersion":1,"rootId":"r","nodes":[
+            {"id":"r","topic":"Root","children":["a"]},{"id":"a","topic":"Child"}],"crossLinks":[]})");
+        RawLabelConfig config;
+        RawLabelEditor visible(config);
+        config.showTreeEdges = false;
+        RawLabelEditor hidden(config);
+        for (Editor *map : {static_cast<Editor *>(&visible), static_cast<Editor *>(&hidden)}) {
+            CHECK(map->loadJson(tree));
+            CHECK(map->setLayoutDirection(Editor::LayoutDirection::Right));
+            showEditor(*map);
+            map->clearSelection();
+        }
+        CHECK(topicRect(visible, QStringLiteral("Root")) == topicRect(hidden, QStringLiteral("Root")));
+        CHECK(topicRect(visible, QStringLiteral("Child")) == topicRect(hidden, QStringLiteral("Child")));
+        QPointF midpoint;
+        int paths = 0;
+        for (auto *item : graphics(visible).scene()->items()) {
+            if (auto *path = dynamic_cast<QGraphicsPathItem *>(item)) {
+                midpoint = path->mapToScene(path->path().pointAtPercent(0.5));
+                ++paths;
+            }
+        }
+        CHECK(paths == 1);
+        for (auto *item : graphics(hidden).scene()->items()) CHECK(!dynamic_cast<QGraphicsPathItem *>(item));
+        const QRectF bounds = graphics(visible).scene()->sceneRect();
+        CHECK(bounds == graphics(hidden).scene()->sceneRect());
+        auto render = [&](Editor &map) {
+            QImage image(QSize(qCeil(bounds.width()), qCeil(bounds.height())), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            painter.translate(-bounds.topLeft());
+            CHECK(map.renderMap(painter, bounds));
+            CHECK(painter.end());
+            return image;
+        };
+        const QImage ordinary = render(visible), graph = render(hidden);
+        const QPoint point = (midpoint - bounds.topLeft()).toPoint();
+        const QColor background = hidden.palette().color(QPalette::Base);
+        bool hasTreeInk = false;
+        for (int y = point.y() - 2; y <= point.y() + 2; ++y)
+            for (int x = point.x() - 2; x <= point.x() + 2; ++x) {
+                CHECK(graph.pixelColor(x, y) == background);
+                hasTreeInk |= ordinary.pixelColor(x, y) != background;
+            }
+        CHECK(hasTreeInk && exported(visible) == exported(hidden));
+    }
     Json input = editorFixture();
     const QString wrapped = QString::fromUtf8("Long Unicode 世界 — café naïve Καλημέρα repeated words wrap without clipping\nSecond line: 日本語 and <angle brackets> stay plain");
     setTopic(input, "a", wrapped);
@@ -4716,6 +4823,195 @@ static void node_click_case() {
         QTest::mouseClick(graphics(editor).viewport(), Qt::LeftButton, Qt::ControlModifier, labelPoint(editor, beta));
         CHECK(editor.selectedNodeIds().size() == 2);
     };
+    RawLabelConfig activationConfig;
+    activationConfig.shortcuts.addSibling.clear();
+    activationConfig.shortcuts.addSiblingBefore.clear();
+    activationConfig.shortcuts.activateNode = {QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)};
+    for (bool readOnly : {false, true}) {
+        NodeGestureEditor editor(activationConfig);
+        prepare(editor, readOnly);
+        auto &view = graphics(editor);
+        auto *activate = editor.commandAction(QStringLiteral("activateNode"));
+        CHECK(activate && activate->isEnabled());
+        CHECK(editor.selectNode(a) && editor.revealNode(b) && editor.focusNode(a));
+        shortcut(editor, Qt::Key_Left);
+        shortcut(editor, Qt::Key_Right);
+        CHECK(editor.clicks.isEmpty() && editor.doubles.isEmpty() && editor.activations.isEmpty());
+        const Json original = exported(editor);
+        QSignalSpy observed(&editor, &Editor::nodeClicked), changed(&editor, &Editor::documentChanged);
+        const QPoint point = labelPoint(editor, alpha);
+        // Qt delivers one release, a double-click in place of press two, then release two.
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        CHECK(editor.clicks == QStringList{a} && observed.size() == 1);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        release(editor, point);
+        CHECK(editor.doubles == QStringList{a} && editor.clicks.size() == 1 && observed.size() == 1);
+        CHECK(!activeTopicInput(editor) && exported(editor) == original && changed.isEmpty());
+        shortcut(editor, Qt::Key_Return);
+        shortcut(editor, Qt::Key_Enter, Qt::KeypadModifier);
+        CHECK(editor.activations == QStringList({a, a}) && exported(editor) == original);
+        editor.clicks.clear(); editor.doubles.clear(); observed.clear();
+        group(editor);
+        CHECK(!activate->isEnabled());
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        release(editor, point);
+        CHECK(observed.size() == 1 && editor.clicks.isEmpty() && editor.doubles.isEmpty());
+        CHECK(activate->isEnabled());
+        for (auto modifiers : {Qt::ShiftModifier, Qt::ControlModifier, Qt::AltModifier, Qt::MetaModifier}) {
+            CHECK(editor.selectNode(a));
+            QTest::mouseDClick(view.viewport(), Qt::LeftButton, modifiers, labelPoint(editor, alpha));
+            release(editor, labelPoint(editor, alpha), modifiers);
+            CHECK(editor.doubles.isEmpty());
+        }
+        CHECK(editor.selectNode(a));
+        const QPoint fold = expansionPoint(editor, alpha);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, fold);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, fold);
+        release(editor, fold);
+        CHECK(editor.clicks.isEmpty() && editor.doubles.isEmpty());
+        const QPoint rootPoint = labelPoint(editor, root);
+        QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, rootPoint);
+        movePointer(view, rootPoint + QPoint(QApplication::startDragDistance(), 0), Qt::LeftButton);
+        movePointer(view, rootPoint, Qt::LeftButton);
+        release(editor, rootPoint);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, rootPoint);
+        release(editor, rootPoint);
+        CHECK(editor.clicks.isEmpty() && editor.doubles.isEmpty());
+        CHECK(editor.selectLink(QStringLiteral("l1")));
+        CHECK(!activate->isEnabled());
+        editor.clearSelection();
+        CHECK(!activate->isEnabled());
+        CHECK(editor.selectNode(a));
+        editor.hide(); CHECK(!activate->isEnabled());
+        showEditor(editor); CHECK(activate->isEnabled());
+        editor.setEnabled(false); CHECK(!activate->isEnabled());
+        editor.setEnabled(true); CHECK(activate->isEnabled());
+        view.viewport()->setEnabled(false); CHECK(!activate->isEnabled());
+        view.viewport()->setEnabled(true); CHECK(activate->isEnabled());
+        CHECK(editor.activations.size() == 2 && exported(editor) == original && changed.isEmpty());
+        if (!readOnly) {
+            // Hide/disable gestures above can clear the offscreen active window even
+            // after QWidget::activateWindow(). Reestablish the keyboard precondition.
+            QApplication::setActiveWindow(&editor);
+            view.setFocus(Qt::OtherFocusReason);
+            CHECK(view.hasFocus() && editor.isActiveWindow());
+            shortcut(editor, Qt::Key_F2);
+            CHECK(activeTopicInput(editor));
+            CHECK(!activate->isEnabled());
+            topicInput(editor).setPlainText(QStringLiteral("Accepted by inline Return"));
+            topicKey(editor, Qt::Key_Return);
+            CHECK(!activeTopicInput(editor) && editor.activations.size() == 2);
+            CHECK(record(exported(editor), "nodes", a).at("topic") == "Accepted by inline Return");
+            shortcut(editor, Qt::Key_N);
+            auto *note = editor.findChild<QPlainTextEdit *>(QStringLiteral("nodeNote"));
+            CHECK(note && note->hasFocus());
+            note->setPlainText(QStringLiteral("Own Return"));
+            note->moveCursor(QTextCursor::End);
+            QTest::keyClick(note, Qt::Key_Return);
+            CHECK(note->toPlainText() == QStringLiteral("Own Return\n") && editor.activations.size() == 2);
+        }
+    }
+    for (bool readOnly : {false, true}) {
+        NodeGestureEditor editor(activationConfig);
+        Json decorated = imageDocument();
+        for (auto &node : decorated.at("nodes")) if (node.at("id") == "r") {
+            node["icons"] = Json::array({"star"});
+            node["hyperLink"] = "opaque:gesture";
+            node["note"] = "Note";
+        }
+        CHECK(editor.loadJson(encoded(decorated)));
+        editor.setReadOnly(readOnly);
+        showEditor(editor);
+        assertFit(editor);
+        for (const QString &topic : {QStringLiteral("star"), QStringLiteral("one"), QStringLiteral("two")}) {
+            const QPoint point = labelPoint(editor, topic);
+            QTest::mouseClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            QTest::mouseDClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            release(editor, point);
+        }
+        for (const QPoint point : {nodeLinkPoint(editor, QStringLiteral("Image root")),
+                                  graphics(editor).mapFromScene(nodeImageRect(editor).center()),
+                                  noteHandlePoint(editor, QStringLiteral("Image root"))}) {
+            QTest::mouseClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            QTest::mouseDClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            release(editor, point);
+        }
+        CHECK(editor.clicks.isEmpty() && editor.doubles.isEmpty() && editor.activations.isEmpty());
+    }
+    {
+        NodeGestureEditor editor(activationConfig);
+        Json linked = input;
+        for (auto &node : linked.at("nodes")) if (node.at("id") == "r") node["hyperLink"] = "opaque:reload";
+        CHECK(editor.loadJson(encoded(linked)));
+        editor.setReadOnly(true);
+        showEditor(editor);
+        bool opened = false;
+        QObject::connect(&editor, &Editor::nodeLinkActivated, &editor,
+            [&](const QString &, const QString &, bool) {
+                opened = true;
+                CHECK(editor.loadJson(bytes));
+            });
+        const QPoint control = nodeLinkPoint(editor, root);
+        QTest::mouseClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, control);
+        CHECK(opened && editor.clicks.isEmpty());
+        QTest::mouseDClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, control);
+        release(editor, control);
+        CHECK(editor.doubles.isEmpty());
+    }
+    for (int gesture = 0; gesture != 3; ++gesture) for (bool destroy : {false, true}) {
+        QPointer<NodeGestureEditor> editor = new NodeGestureEditor(activationConfig);
+        prepare(*editor, true);
+        CHECK(editor->selectNode(a));
+        const QPoint point = labelPoint(*editor, alpha);
+        int calls = 0;
+        const auto callback = [&] {
+            ++calls;
+            if (destroy) delete editor.data();
+            else { CHECK(editor->loadJson(bytes)); CHECK(editor->selectNode(a)); }
+        };
+        if (gesture == 0) editor->clicked = callback;
+        else if (gesture == 1) editor->doubleClicked = callback;
+        else editor->activated = callback;
+        if (gesture == 2) QTest::keyClick(graphics(*editor).viewport(), Qt::Key_Return);
+        else {
+            QTest::mouseClick(graphics(*editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            if (gesture == 1) QTest::mouseDClick(graphics(*editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        }
+        CHECK(calls == 1 && bool(editor) != destroy);
+        if (editor) {
+            if (gesture == 0) {
+                QTest::mouseDClick(graphics(*editor).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                CHECK(editor->doubles.isEmpty()); // A first-release reload retires the whole native sequence.
+            }
+            release(*editor, point);
+            CHECK(calls == 1 && !activeTopicInput(*editor));
+            delete editor.data();
+        }
+    }
+    for (int observation = 0; observation != 4; ++observation) {
+        NodeGestureEditor editor(activationConfig);
+        prepare(editor, true);
+        bool replaced = false;
+        if (observation) {
+            QObject::connect(&editor, &Editor::nodeClicked, &editor, [&](const QString &) {
+                if (observation == 1) { CHECK(editor.loadJson(bytes)); CHECK(editor.selectNode(a)); }
+                else if (observation == 2) { editor.hide(); showEditor(editor); }
+                else { editor.setEnabled(false); editor.setEnabled(true); }
+            });
+            clickLabel(editor, alpha);
+            CHECK(editor.clicks.isEmpty());
+        } else {
+            QObject::connect(&editor, &Editor::selectionChanged, &editor, [&](const QString &, const QString &) {
+                if (replaced) return;
+                replaced = true;
+                CHECK(editor.loadJson(bytes)); CHECK(editor.selectNode(a));
+            });
+        }
+        QTest::mouseDClick(graphics(editor).viewport(), Qt::LeftButton, Qt::NoModifier, labelPoint(editor, alpha));
+        release(editor, labelPoint(editor, alpha));
+        CHECK(editor.doubles.isEmpty());
+    }
     for (bool readOnly : {false, true}) {
         RawLabelEditor editor;
         QSignalSpy clicked(&editor, &Editor::nodeClicked);
@@ -13654,6 +13950,8 @@ static void shortcuts_case() {
     RawLabelEditor editor;
     CHECK(editor.loadJson(encoded(editorFixture())));
     showEditor(editor);
+    CHECK(editor.commandAction(QStringLiteral("activateNode")));
+    CHECK(editor.commandAction(QStringLiteral("activateNode"))->shortcuts().isEmpty());
     CHECK(!activeTopicInput(editor));
 
     QSignalSpy changed(&editor, &Editor::documentChanged);

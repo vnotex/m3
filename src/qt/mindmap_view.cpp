@@ -805,14 +805,14 @@ QPointF boundary(const QRectF &rect, const QPointF &towards) {
     return rect.center() + delta * std::min(x, y);
 }
 std::unique_ptr<QGraphicsScene> buildScene(Presentation presentation, const QFont &font,
-                                           const QPalette &palette, HtmlMap *html = nullptr) {
+                                           const QPalette &palette, bool showTreeEdges, HtmlMap *html = nullptr) {
     auto replacement = std::make_unique<QGraphicsScene>();
     const QColor stroke = defaultStrokeColor(palette);
     const QColor tagStroke = blendColor(palette.color(QPalette::Text), palette.color(QPalette::Base), 40);
     if (html) {
         html->tagBorder = tagStroke;
         html->nodes.reserve(presentation.nodes.size());
-        html->treeEdges.reserve(presentation.treeEdges.size());
+        if (showTreeEdges) html->treeEdges.reserve(presentation.treeEdges.size());
         html->links.reserve(presentation.links.size());
     }
     QHash<QString, const NodePresentation *> nodePresentations;
@@ -825,7 +825,7 @@ std::unique_ptr<QGraphicsScene> buildScene(Presentation presentation, const QFon
         nodes.push_back(node.rectangle);
         occupied.push_back(node.rectangle.adjusted(-2, -2, 2, 2));
     }
-    for (const auto &edge : presentation.treeEdges) {
+    if (showTreeEdges) for (const auto &edge : presentation.treeEdges) {
         const auto *target = nodePresentations.value(edge.target);
         const QRectF parent = nodePresentations.value(edge.source)->rectangle, child = target->rectangle;
         QPainterPath path;
@@ -913,7 +913,7 @@ QPointF sceneCenter(const QGraphicsView &view, const QSize &viewportSize) {
     return view.viewportTransform().inverted().map(midpoint);
 }
 }
-MindMapView::MindMapView(QWidget *parent) : QGraphicsView(parent) {
+MindMapView::MindMapView(QWidget *parent, bool treeEdges) : QGraphicsView(parent), showTreeEdges(treeEdges) {
     setFrameShape(QFrame::NoFrame);
     // Host scroll-area styles can otherwise override NoFrame and add an inset.
     setStyleSheet(QStringLiteral("QGraphicsView { border: none; padding: 0px; }"));
@@ -1760,7 +1760,7 @@ std::unique_ptr<PreparedScene> MindMapView::prepareScene(Presentation presentati
     for (const auto &edge : presentation.treeEdges) prepared->parents.insert(edge.target, edge.source);
     prepared->rootCenter = presentation.nodes.front().rectangle.center();
     prepared->rootId = presentation.nodes.front().id;
-    prepared->scene = buildScene(std::move(presentation), font(), palette());
+    prepared->scene = buildScene(std::move(presentation), font(), palette(), showTreeEdges);
     return prepared;
 }
 void MindMapView::install(Presentation presentation, bool resetCamera) {
@@ -1833,7 +1833,7 @@ void MindMapView::install(std::unique_ptr<PreparedScene> prepared, bool resetCam
 }
 void MindMapView::renderHtmlMap(Presentation presentation, HtmlMap &map) const {
     map.palette = palette();
-    auto detached = buildScene(std::move(presentation), font(), map.palette, &map);
+    auto detached = buildScene(std::move(presentation), font(), map.palette, showTreeEdges, &map);
     map.bounds = detached->sceneRect();
     if (!std::isfinite(map.bounds.x()) || !std::isfinite(map.bounds.y()) ||
         !std::isfinite(map.bounds.width()) || !std::isfinite(map.bounds.height()) ||
@@ -1841,7 +1841,7 @@ void MindMapView::renderHtmlMap(Presentation presentation, HtmlMap &map) const {
         throw std::runtime_error("Invalid map bounds for HTML export");
 }
 void MindMapView::renderMap(Presentation presentation, QPainter &painter, const QRectF &target) const {
-    auto detached = buildScene(std::move(presentation), font(), palette());
+    auto detached = buildScene(std::move(presentation), font(), palette(), showTreeEdges);
     const auto bounds = detached->sceneRect();
     if (!std::isfinite(bounds.x()) || !std::isfinite(bounds.y()) ||
         !std::isfinite(bounds.width()) || !std::isfinite(bounds.height()) ||
@@ -2242,24 +2242,30 @@ bool MindMapView::pick(QMouseEvent *event, bool activate) {
     // No scene pointers or old-coordinate hit tests survive the synchronous rename.
     QPointer<MindMapView> guard(this);
     const quint64 generation = gestureGeneration;
-    if (!finishTopicEdit(true) || !guard) return false;
+    if (!finishTopicEdit(true) || !guard || generation != gestureGeneration) return false;
     setFocus(Qt::MouseFocusReason);
-    if (!guard) return target == Target::Empty;
+    if (!guard || generation != gestureGeneration || !isEnabled() || !isVisible()) return false;
     if (activate && selectedNodes.size() > 1) return false;
     switch (target) {
     case Target::Node:
         emit nodePicked(id);
-        if (!guard) return false;
+        if (!guard || generation != gestureGeneration) return false;
         if (!readOnly && !activate && selectedNodes.size() <= 1 && event->button() == Qt::LeftButton && nodeParents.contains(id)) {
             draggedNodeId = id;
             dragPressPosition = event->pos();
         }
         if (!activate && topicHit) beginNodeClickPress(id, event, generation);
-        if (activate && topicHit && selectedNodes.size() <= 1) emit editRequested();
+        if (activate && topicHit && selectedNodes.size() == 1 && selectedNodes.contains(id) &&
+            (!nonBodyClickPosition ||
+             (event->pos() - *nonBodyClickPosition).manhattanLength() >= QApplication::startDragDistance())) {
+            clearNodeClickPress();
+            clearNodeDrag();
+            emit nodeDoubleClicked(id);
+        }
         break;
     case Target::Link:
         emit linkPicked(id);
-        if (!guard) return false;
+        if (!guard || generation != gestureGeneration) return false;
         if (activate && selectedNodes.size() <= 1) emit editRequested();
         break;
     case Target::Expansion:
@@ -2274,6 +2280,10 @@ void MindMapView::mousePressEvent(QMouseEvent *event) {
         event->accept();
         return;
     }
+    nonBodyClickPosition.reset();
+    if (event->button() == Qt::LeftButton &&
+        (event->modifiers() != Qt::NoModifier || nodeBodyAt(event->pos()).isEmpty()))
+        nonBodyClickPosition = event->pos();
     const bool group = selectedNodes.size() > 1;
     const bool toggle = event->button() == Qt::LeftButton &&
         (event->modifiers().testFlag(Qt::ShiftModifier) || event->modifiers().testFlag(Qt::ControlModifier));
@@ -2534,8 +2544,10 @@ void MindMapView::mousePressEvent(QMouseEvent *event) {
 void MindMapView::mouseMoveEvent(QMouseEvent *event) {
     if (!pressedNodeId.isEmpty() && (event->buttons() != Qt::LeftButton ||
         event->modifiers() != Qt::NoModifier || !viewport()->rect().contains(event->pos()) ||
-        (event->pos() - nodePressPosition).manhattanLength() >= QApplication::startDragDistance()))
+        (event->pos() - nodePressPosition).manhattanLength() >= QApplication::startDragDistance())) {
+        suppressNodeDoubleClick = true;
         clearNodeClickPress();
+    }
     if (!reconnectedLinkId.isEmpty()) {
         if (!event->buttons().testFlag(Qt::LeftButton)) clearLinkReconnect();
         else updateLinkReconnect(event->pos());
@@ -2707,8 +2719,12 @@ void MindMapView::mouseReleaseEvent(QMouseEvent *event) {
         clearNodeDrag();
         event->accept();
         updatePanCursor(event->pos());
-        // All gesture state is clear; receivers may replace or destroy this editor.
-        emit nodeClicked(clickedNode);
+        // Clear state before callbacks, but retain cancellation across Qt's second press.
+        const QPointer<MindMapView> guard(this);
+        const quint64 generation = gestureGeneration;
+        emit nodeClicked(clickedNode, !suppressNodeDoubleClick);
+        if (guard && (generation != gestureGeneration || selectedNodes.size() != 1 ||
+                      !selectedNodes.contains(clickedNode))) suppressNodeDoubleClick = true;
         return;
     }
     if (panning != Qt::NoButton && event->button() == panning) {
@@ -2756,9 +2772,8 @@ void MindMapView::mouseDoubleClickEvent(QMouseEvent *event) {
         if (auto *node = dynamic_cast<NodeItem *>(targetAt(event->pos())))
             expansion = node->hasChildren && node->affordance().contains(node->mapFromScene(mapToScene(event->pos())));
     }
-    if ((readOnly && !expansion) || selectedNodes.size() > 1 || suppressNodeDoubleClick ||
-        ((event->modifiers().testFlag(Qt::ShiftModifier) || event->modifiers().testFlag(Qt::ControlModifier)) &&
-         dynamic_cast<NodeItem *>(targetAt(event->pos())))) {
+    if (panning != Qt::NoButton || nodeDragging || selectedNodes.size() > 1 || suppressNodeDoubleClick ||
+        (!expansion && event->modifiers() != Qt::NoModifier)) {
         clearLinkReconnect();
         clearLinkCreation();
         clearImageResize();

@@ -176,10 +176,10 @@ using SourceEditApproval = std::function<bool(const SourceEdit &)>;
 // swatch in the current Text/Fill mode: row (1-4), then column (1-6); 11 selects Auto.
 // Child inputs and active shortcuts take priority. Changing focus or interrupting
 // the code cancels a partial entry. Digits in text fields remain ordinary input.
-// E begins inline topic editing for nodes only; F2 and double-click edit node or
-// link topics inline. Node double-click editing accepts the topic label or blank
-// space inside the node, including empty topics. Images, tags, icons and the
-// expand/collapse button remain excluded; blank canvas space does not start editing.
+// E begins inline topic editing for nodes only; F2 edits node or link topics inline.
+// Node double-click dispatches onNodeDoubleClicked (default: writable topic editing).
+// Node mouse hooks accept the topic label or blank body, including empty topics.
+// Images, tags, icons and expand/collapse controls are excluded.
 // Plain left double-clicks on decoded images emit nodeImageActivated, including in
 // read-only mode. The host owns the viewer; placeholders and resize handles do not activate.
 // Expand/collapse toggles on each left-button press, including rapid repeated clicks.
@@ -213,6 +213,8 @@ struct EditorConfig {
         QList<QKeySequence> addSibling{QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)};
         QList<QKeySequence> addSiblingBefore{QKeySequence(Qt::SHIFT | Qt::Key_Return), QKeySequence(Qt::SHIFT | Qt::Key_Enter)};
         QList<QKeySequence> editSelection{QKeySequence(Qt::Key_F2)};
+        // Optional canvas activation hook, including read-only maps. Unbound by default.
+        QList<QKeySequence> activateNode;
         // Inline Enter or Ctrl+Enter accepts; Shift+Enter inserts a newline.
         QList<QKeySequence> acceptTopic{QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter),
                                        QKeySequence(Qt::CTRL | Qt::Key_Return), QKeySequence(Qt::CTRL | Qt::Key_Enter)};
@@ -275,6 +277,9 @@ struct EditorConfig {
     bool autoRandomBranchColor = true;
     // Display-only hierarchy numbers; every tree root remains unnumbered.
     bool autoSectionNumbering = true;
+    // Presentation only: hide tree strokes, retaining hierarchy/layout and cross-links.
+    // Copied at construction; applies to the canvas, painter and HTML exports.
+    bool showTreeEdges = true;
     // Supported patterns: "1.1", "1.1.", "1.1)"; other values use "1.1.".
     QString sectionNumberPattern = QStringLiteral("1.1.");
     // Initial placement of the editor's sole node-properties panel.
@@ -315,7 +320,9 @@ public:
     // zoomIn, zoomOut, resetZoom, fit (Fit Page), fitWidth, selectRoot, selectParent, selectChild,
     // previousSibling, nextSibling, copy, paste, clearSelection, toggleBold, toggleItalic,
     // resetStyle, textColor, fillColor, editTags, editIcons, editNote, toggleProperties,
-    // editTopic, showHelp. Triggering retains the same checked inline-commit behavior.
+    // editTopic, showHelp, activateNode. Ordinary commands accept any inline draft first.
+    // activateNode dispatches the selected node's hook only with canvas focus, including
+    // read-only maps; it never commits or takes Return from an active text input.
     // addOrphan creates an independent tree and starts topic editing; detachNode
     // detaches an attached non-main subtree. Neither has a default shortcut.
     // toggleBold/toggleItalic are checkable and reflect the selected node's parsed
@@ -571,6 +578,7 @@ signals:
     // Includes read-only and already-selected nodes, and plain clicks collapsing a group.
     // Never emitted by APIs, keyboard navigation, loading, dragging, or fold/link/note/image/icon/tag controls.
     // Synchronous: receivers may replace the document or destroy the editor.
+    // Observation precedes onNodeClicked; replacement/teardown cancels that hook.
     void nodeClicked(const QString &nodeId);
     void nodeLinkActivated(const QString &nodeId, const QString &url, bool fromContextMenu);
     void nodeImageActivated(const QString &nodeId, const QImage &image);
@@ -588,6 +596,18 @@ signals:
     // during this call. Hosts own their actions and file/export policy.
     void backgroundContextMenuRequested(QMenu *menu);
 protected:
+    // Generic node gestures after native hit testing and singular selection. Read-only
+    // maps still dispatch. Controls, drags, modified/group gestures and programmatic
+    // selection/navigation do not invoke these hooks. nodeClicked still observes a
+    // plain click collapsing a group, but that gesture does not invoke onNodeClicked.
+    // Synchronous overrides may replace the document or destroy the editor. A native
+    // double sequence first reports its single release, then one double-click hook;
+    // replacement/retirement during the single callback cancels the second dispatch.
+    // Defaults: single/activation do nothing; double starts guarded writable topic
+    // editing. activateNode is unbound by default; F2/editSelection stays independent.
+    virtual void onNodeClicked(const QString &nodeId);
+    virtual void onNodeDoubleClicked(const QString &nodeId);
+    virtual void onNodeActivated(const QString &nodeId);
     // Created once on first panel access/show or the default Edit Note hook, not in this constructor.
     // Return a new non-null input parented to parent; do not reenter editor APIs.
     // The panel owns its text, editability and lifetime. Default: QPlainTextEdit.
