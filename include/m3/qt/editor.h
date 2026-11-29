@@ -606,13 +606,14 @@ signals:
     // during this call. Hosts own their actions and file/export policy.
     void backgroundContextMenuRequested(QMenu *menu);
 protected:
-    // Optional selected-node content, laid out below topic/tags/image by the native
-    // layout engine. Default nullptr allocates no proxy or geometry reservation.
-    // Return a NEW hidden parentless embeddable QWidget (not an existing proxy widget).
+    // Optional interactive bubble anchored outside the selected node, in fixed UI
+    // pixels. It follows pan/zoom without affecting node geometry, layout or camera.
+    // Default nullptr allocates no bubble. Return a NEW hidden parentless QWidget.
     // Called on a queued GUI turn, never from the base constructor or preparation/paint.
     // Input belongs to the widget even in read-only maps; creation never focuses it.
     // New/load, another selection or explicit refresh replaces it; failed load retains it.
-    // Transient widget content and layout reservation are absent from all exports/history.
+    // Offscreen anchors hide the same input without restoring focus on reappearance.
+    // The viewport-only bubble is absent from scene exports, JSON and history.
     virtual QWidget *createNodeWidget(const QString &nodeId);
     // Generic node gestures after native hit testing and singular selection. Read-only
     // maps still dispatch. Controls, drags, modified/group gestures and programmatic

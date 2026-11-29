@@ -19,7 +19,6 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QIconEngine>
-#include <QGraphicsProxyWidget>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -978,7 +977,7 @@ public:
     QPointer<QWidget> canvasViewport;
     MindMapController *controller;
     bool shuttingDown = false;
-    bool widgetUpdateScheduled = false, widgetRefreshRequested = false, widgetLayoutDirty = false;
+    bool widgetUpdateScheduled = false, widgetRefreshRequested = false;
     bool widgetWaitingForGesture = false;
     quint64 widgetGeneration = 0, widgetAttemptDocument = 0;
     QString widgetAttemptNode, publishedWidgetNode;
@@ -1015,12 +1014,7 @@ public:
         widgetUpdateScheduled = false;
         if (shuttingDown) return;
         const QPointer<MindMapEditor> guard(host);
-        const QPointer<Private> self(this);
-        const auto finishWidgetLayout = qScopeGuard([self] {
-            if (self && !self->widgetUpdateScheduled && !self->widgetWaitingForGesture)
-                self->view->finishNodeWidgetUpdate();
-        });
-        // A node press must reach its release against unchanged native geometry.
+        // A node press must reach its release before a new child can receive input.
         // The release schedules us again; no polling or nested event loop is used.
         if (view->hasNativeGesture()) { widgetWaitingForGesture = true; return; }
         widgetWaitingForGesture = false;
@@ -1080,18 +1074,11 @@ public:
                         if (guard) scheduleNodeWidget();
                         return;
                     }
-                    widgetLayoutDirty = true;
                 }
             }
         }
-        const bool remeasured = !widgetLayoutDirty && view->measureNodeWidget();
+        view->measureNodeWidget();
         if (!guard) return;
-        if (widgetLayoutDirty || remeasured) {
-            widgetLayoutDirty = false;
-            view->anchorNodeWidgetLayout();
-            controller->refreshAppearance();
-            if (!guard) return;
-        }
         if (generation != widgetGeneration || document != controller->documentGeneration() || node != controller->selectedNodeId()) {
             scheduleNodeWidget();
             return;
@@ -2103,12 +2090,8 @@ public:
             [model = controller](const QString &id, bool expanded) { model->setExpanded(id, expanded); });
         QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] {
             const QPointer<MindMapEditor> guard(host);
-            const bool remeasured = view->measureNodeWidget(true);
+            view->measureNodeWidget(true);
             if (!guard) return;
-            if (remeasured) {
-                view->anchorNodeWidgetLayout();
-                scheduleNodeWidget();
-            }
             controller->refreshAppearance();
         });
         QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] { syncFormatting(); });
@@ -2119,10 +2102,8 @@ public:
             // intervening link/group/empty selection. Its retired widget is not
             // a cached null factory result; the same node must be tried again.
             widgetAttemptNode.clear();
-            widgetLayoutDirty = true;
             scheduleNodeWidget();
         });
-        QObject::connect(view, &MindMapView::nodeWidgetFocusChanged, this, [this] { updateCanvasBindings(); });
         QObject::connect(qApp, &QApplication::focusChanged, this, [this] { updateCanvasBindings(); });
         QObject::connect(view, &MindMapView::nativeGestureFinished, this, [this] {
             if (widgetWaitingForGesture) scheduleNodeWidget();

@@ -78,14 +78,17 @@ target_link_libraries(my_app PRIVATE m3::qt_editor)
 
 Subclasses may override `createNodeWidget(nodeId)` to return a new hidden parentless
 `QWidget` for the single visible selected node; the default returns null. The editor
-owns and embeds it below the node's content, reserving collision-aware native layout
-space. Creation is queued after construction/selection and never takes keyboard focus.
+owns it in a themed interactive bubble anchored outside the node. The bubble stays
+at normal UI pixel size during zoom, follows pan, and flips/clamps to the viewport;
+oversized content remains accessible through scrolling. It never changes graph
+geometry or camera placement. Creation is queued and never takes keyboard focus.
 `nodeWidget()` lends the current input; `nodeWidgetChanged(nodeId, widget)` reports
 installation or retirement (null). Use `QPointer` across callbacks. Selection changes,
 successful New/Open and `refreshNodeWidget()` retire/recreate it; failed loads retain it.
-Relayout, zoom, theme and size-hint changes keep the same input, focus and scroll state.
-Widget mouse/keyboard input stays local, including editable children of read-only maps.
-The widget and its layout reservation are excluded from JSON, history, clipboard and
+Relayout, zoom, theme and size-hint changes keep the same input and scroll state.
+An offscreen anchor hides its bubble; panning back shows it without taking focus.
+Widget mouse/keyboard/wheel/drop input stays local, including editable children of
+read-only maps. The viewport bubble is absent from JSON, history, clipboard and
 HTML/painter exports; hosts explicitly refresh only when their own node data changes.
 
 The node-properties divider is a flat one-pixel line matching its control borders.

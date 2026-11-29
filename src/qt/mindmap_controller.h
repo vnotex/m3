@@ -170,8 +170,7 @@ private:
     QByteArray snapshot(const M3Mindmap *map);
     Presentation prepare(const QByteArray &json,
                          MindMapEditor::LayoutDirection requested, QSet<QString> &collapsed,
-                         bool useImageCache = true, int initialLevels = 0, HtmlMap *html = nullptr,
-                         bool includeNodeWidget = true);
+                         bool useImageCache = true, int initialLevels = 0, HtmlMap *html = nullptr);
     void install(Presentation presentation, bool resetCamera, std::unique_ptr<PreparedScene> scene = {},
                  bool preserveDraft = false);
     bool replace(Map candidate);
