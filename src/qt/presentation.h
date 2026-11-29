@@ -62,6 +62,8 @@ struct NodePresentation {
     QRectF rectangle;
     std::optional<NodeImage> image;
     QRectF imageRectangle;
+    // Node-local transient strip; rectangle itself becomes scene-local after layout.
+    QRectF widgetRectangle;
     QImage imagePixels;
     bool imageFailed = false;
     NodeStyle style;

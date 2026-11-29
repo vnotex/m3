@@ -19,6 +19,7 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QIconEngine>
+#include <QGraphicsProxyWidget>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -690,7 +691,7 @@ public:
         if (separated) return;
         const QPointer<NodePropertiesPanel> guard(this);
         toggle->setChecked(false);
-        if (guard && view) view->setFocus(Qt::OtherFocusReason);
+        if (guard && view) view->focusCanvas();
     }
     void updateEditability() {
         const bool value = !canEdit();
@@ -724,7 +725,7 @@ public:
         case Action::ResetStyle: reset->click(); return;
         case Action::ToggleProperties:
             toggle->click();
-            if (guard && view) view->setFocus(Qt::OtherFocusReason);
+            if (guard && view) view->focusCanvas();
             return;
         case Action::TextColor: target = textColor; break;
         case Action::FillColor: target = fillColor; break;
@@ -976,6 +977,131 @@ public:
     MindMapView *view;
     QPointer<QWidget> canvasViewport;
     MindMapController *controller;
+    bool shuttingDown = false;
+    bool widgetUpdateScheduled = false, widgetRefreshRequested = false, widgetLayoutDirty = false;
+    bool widgetWaitingForGesture = false;
+    quint64 widgetGeneration = 0, widgetAttemptDocument = 0;
+    QString widgetAttemptNode, publishedWidgetNode;
+    QPointer<QWidget> publishedWidget;
+    QHash<QAction *, QList<QKeySequence>> canvasBindings;
+    bool canvasBindingsSuspended = false;
+    void updateCanvasBindings() {
+        if (shuttingDown) return;
+        const bool suspended = topicEditing || view->nodeWidgetHasFocus();
+        if (canvasBindingsSuspended == suspended) { updateNodeActivation(); return; }
+        canvasBindingsSuspended = suspended;
+        const QPointer<MindMapEditor> guard(host);
+        for (auto it = canvasBindings.cbegin(); it != canvasBindings.cend(); ++it) {
+            it.key()->setShortcuts(suspended || (it.key() == toggleProperties && config.separateNodePropertiesPanel)
+                ? QList<QKeySequence>{} : it.key() == toggleProperties ? config.shortcuts.toggleProperties : it.value());
+            if (!guard) return;
+        }
+        updateNodeActivation();
+    }
+    void scheduleNodeWidget() {
+        if (shuttingDown || widgetUpdateScheduled) return;
+        widgetUpdateScheduled = true;
+        QTimer::singleShot(0, this, [this] { updateNodeWidget(); });
+    }
+    void requestNodeWidgetRefresh() {
+        ++widgetGeneration;
+        widgetRefreshRequested = true;
+        // Invalidate immediately, even while a child event is still unwinding.
+        const QPointer<MindMapEditor> guard(host);
+        view->retireNodeWidget();
+        if (guard) scheduleNodeWidget();
+    }
+    void updateNodeWidget() {
+        widgetUpdateScheduled = false;
+        if (shuttingDown) return;
+        const QPointer<MindMapEditor> guard(host);
+        const QPointer<Private> self(this);
+        const auto finishWidgetLayout = qScopeGuard([self] {
+            if (self && !self->widgetUpdateScheduled && !self->widgetWaitingForGesture)
+                self->view->finishNodeWidgetUpdate();
+        });
+        // A node press must reach its release against unchanged native geometry.
+        // The release schedules us again; no polling or nested event loop is used.
+        if (view->hasNativeGesture()) { widgetWaitingForGesture = true; return; }
+        widgetWaitingForGesture = false;
+        if (!publishedWidgetNode.isEmpty() && (!view->nodeWidget() || publishedWidget != view->nodeWidget())) {
+            const QString retired = std::move(publishedWidgetNode);
+            publishedWidgetNode.clear();
+            publishedWidget.clear();
+            emit host->nodeWidgetChanged(retired, nullptr);
+            if (!guard) return;
+        }
+        const QString node = controller->selectedNodeId();
+        const quint64 document = controller->documentGeneration();
+        const quint64 generation = widgetGeneration;
+        const bool recreate = widgetRefreshRequested || node != widgetAttemptNode || document != widgetAttemptDocument;
+        widgetRefreshRequested = false;
+        if (recreate) {
+            view->retireNodeWidget();
+            if (!guard) return;
+            if (!publishedWidgetNode.isEmpty()) {
+                const QString retired = std::move(publishedWidgetNode);
+                publishedWidgetNode.clear();
+                publishedWidget.clear();
+                emit host->nodeWidgetChanged(retired, nullptr);
+                if (!guard) return;
+            }
+            if (generation != widgetGeneration || document != controller->documentGeneration() || node != controller->selectedNodeId()) {
+                scheduleNodeWidget();
+                return;
+            }
+            widgetAttemptNode = node;
+            widgetAttemptDocument = document;
+            if (!node.isEmpty()) {
+                const quint64 revision = controller->revision();
+                const QPointer<QWidget> candidate = host->createNodeWidget(node);
+                // A returned foreign/shared input is never ours to destroy.
+                const bool adoptable = candidate && !candidate->parentWidget() && !candidate->graphicsProxyWidget();
+                if (!guard || generation != widgetGeneration || document != controller->documentGeneration() ||
+                    revision != controller->revision() || node != controller->selectedNodeId()) {
+                    if (adoptable) { candidate->deleteLater(); candidate->hide(); }
+                    if (guard) {
+                        widgetAttemptNode.clear();
+                        scheduleNodeWidget();
+                    }
+                    return;
+                }
+                if (candidate && (!adoptable || candidate->isVisible())) {
+                    qWarning("createNodeWidget must return a new hidden parentless, unembedded QWidget");
+                    if (adoptable) { candidate->deleteLater(); candidate->hide(); }
+                    if (!guard) return;
+                } else if (candidate) {
+                    view->setNodeWidget(node, candidate);
+                    if (!guard) return;
+                    if (generation != widgetGeneration || document != controller->documentGeneration() ||
+                        node != controller->selectedNodeId()) {
+                        widgetAttemptNode.clear();
+                        view->retireNodeWidget();
+                        if (guard) scheduleNodeWidget();
+                        return;
+                    }
+                    widgetLayoutDirty = true;
+                }
+            }
+        }
+        const bool remeasured = !widgetLayoutDirty && view->measureNodeWidget();
+        if (!guard) return;
+        if (widgetLayoutDirty || remeasured) {
+            widgetLayoutDirty = false;
+            view->anchorNodeWidgetLayout();
+            controller->refreshAppearance();
+            if (!guard) return;
+        }
+        if (generation != widgetGeneration || document != controller->documentGeneration() || node != controller->selectedNodeId()) {
+            scheduleNodeWidget();
+            return;
+        }
+        if (auto *widget = view->nodeWidget(); widget && publishedWidget != widget) {
+            publishedWidgetNode = node;
+            publishedWidget = widget;
+            emit host->nodeWidgetChanged(node, widget);
+        }
+    }
     QLabel *error;
     QAction *addChild, *addSibling, *addSiblingBefore, *editSelection, *deleteSelection, *toggleExpanded, *move, *up, *down;
     QAction *rootSelection, *clearSelectionAction, *editLink, *toggleProperties, *copySelection, *pasteSelection;
@@ -1007,7 +1133,8 @@ public:
     NodeColorPalette *textPalette = nullptr, *fillPalette = nullptr;
     std::optional<QString> selectedInputText() const {
         QWidget *focus = QApplication::focusWidget();
-        if (focus && (host->isAncestorOf(focus) || (properties && properties->isAncestorOf(focus)))) {
+        if (view->nodeWidgetHasFocus()) focus = view->nodeWidget()->focusWidget();
+        if (focus && (host->isAncestorOf(focus) || view->ownsNodeWidgetObject(focus) || (properties && properties->isAncestorOf(focus)))) {
             for (auto *input = focus; input && input != host && input != properties; input = input->parentWidget()) {
                 if (const auto *line = qobject_cast<QLineEdit *>(input)) return line->selectedText();
                 if (const auto *plain = qobject_cast<QPlainTextEdit *>(input))
@@ -1019,11 +1146,11 @@ public:
         return std::nullopt;
     }
     bool canEditNode() const {
-        return host->isEnabled() && !controller->isReadOnly() && !controller->selectedNodeId().isEmpty();
+        return host->isEnabled() && !view->nodeWidgetHasFocus() && !controller->isReadOnly() && !controller->selectedNodeId().isEmpty();
     }
     bool canActivateNode() const {
         return canvasViewport && host->isEnabled() && host->isVisible() && view->isEnabled() && view->isVisible() &&
-            canvasViewport->isEnabled() && canvasViewport->isVisible() && !topicEditing &&
+            canvasViewport->isEnabled() && canvasViewport->isVisible() && !topicEditing && !view->nodeWidgetHasFocus() &&
             !controller->selectedNodeId().isEmpty();
     }
     void updateNodeActivation() {
@@ -1170,7 +1297,7 @@ public:
         syncFormatting();
         if (!guard || !menu || !applied || !validBinding(binding) || !closeAfterApply) return;
         menu->hide();
-        if (guard && host->window()->isActiveWindow()) view->setFocus(Qt::OtherFocusReason);
+        if (guard && host->window()->isActiveWindow()) view->focusCanvas();
     }
     void createColorPopup(FormattingPopup &popup, const char *name, const char *label,
                           const QString &prefix, const QString &key, NodeColorPalette *&palette) {
@@ -1238,6 +1365,13 @@ public:
         if (guard) syncFormatting();
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
+        if (shuttingDown) return false;
+        if (event->type() == QEvent::Shortcut && canvasBindings.contains(qobject_cast<QAction *>(watched)) &&
+            view->nodeWidgetHasFocus()) return true;
+        if (view->ownsNodeWidgetObject(watched) &&
+            (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Resize ||
+             event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange ||
+             event->type() == QEvent::ContentsRectChange)) scheduleNodeWidget();
         const QPointer<MindMapEditor> guard(host);
         if ((watched == host || watched == view || watched == canvasViewport) &&
             (event->type() == QEvent::Show || event->type() == QEvent::Hide ||
@@ -1344,6 +1478,7 @@ public:
     QAction *action(const char *name, const QString &text, const QList<QKeySequence> &shortcuts, std::function<void()> command) {
         auto *result = new QAction(text, host);
         result->setObjectName(QString::fromLatin1(name));
+        canvasBindings.insert(result, shortcuts);
         result->setShortcuts(shortcuts);
         result->setShortcutVisibleInContextMenu(true);
         QStringList keys;
@@ -1351,13 +1486,9 @@ public:
         result->setToolTip(keys.isEmpty() ? text : text + QStringLiteral(" (%1)").arg(keys.join(QStringLiteral(", "))));
         result->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         view->addAction(result);
-        QObject::connect(view, &MindMapView::topicEditingChanged, result, [this, result, shortcuts](bool editing) {
-            // Placement is live: ending a draft must not restore the constructor's P policy.
-            result->setShortcuts(editing || (result == toggleProperties && config.separateNodePropertiesPanel)
-                ? QList<QKeySequence>{} : result == toggleProperties ? config.shortcuts.toggleProperties : shortcuts);
-        });
         QObject::connect(result, &QAction::triggered, host, [this, result, command = std::move(command)] {
             const QPointer<MindMapEditor> guard(host);
+            if (view->nodeWidgetHasFocus()) return;
             if (!result->isEnabled()) { syncFormatting(); return; }
             if (result == activateNodeAction) {
                 QWidget *focus = QApplication::focusWidget();
@@ -1610,7 +1741,7 @@ public:
         canvasViewport = view->viewport();
         QObject::connect(view, &MindMapView::topicEditingChanged, this, [this](bool editing) {
             topicEditing = editing;
-            updateNodeActivation();
+            updateCanvasBindings();
         });
         view->setStyle(config.style);
         error = new QLabel(editor);
@@ -1895,6 +2026,7 @@ public:
         });
         QObject::connect(controller, &MindMapController::documentChanged, editor, [this, editor] {
             const QPointer<MindMapEditor> guard(editor);
+            scheduleNodeWidget();
             updateActions();
             if (guard) emit editor->documentChanged();
         });
@@ -1904,6 +2036,8 @@ public:
         QObject::connect(controller, &MindMapController::redoAvailable, editor, &MindMapEditor::redoAvailable);
         QObject::connect(controller, &MindMapController::selectionChanged, editor, [this, editor](const QString &node, const QString &link) {
             const QPointer<MindMapEditor> guard(editor);
+            ++widgetGeneration;
+            scheduleNodeWidget();
             invalidateFormatting();
             if (!guard) return;
             updateActions();
@@ -1967,8 +2101,32 @@ public:
         QObject::connect(view, &MindMapView::emptyPicked, controller, &MindMapController::clearSelection);
         QObject::connect(view, &MindMapView::expansionRequested, controller,
             [model = controller](const QString &id, bool expanded) { model->setExpanded(id, expanded); });
-        QObject::connect(view, &MindMapView::appearanceChanged, controller, &MindMapController::refreshAppearance);
+        QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] {
+            const QPointer<MindMapEditor> guard(host);
+            const bool remeasured = view->measureNodeWidget(true);
+            if (!guard) return;
+            if (remeasured) {
+                view->anchorNodeWidgetLayout();
+                scheduleNodeWidget();
+            }
+            controller->refreshAppearance();
+        });
         QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] { syncFormatting(); });
+        QObject::connect(view, &MindMapView::nodeWidgetInvalidated, this, [this] {
+            if (shuttingDown) return;
+            ++widgetGeneration;
+            // A node may be reselected before this queued turn observes the
+            // intervening link/group/empty selection. Its retired widget is not
+            // a cached null factory result; the same node must be tried again.
+            widgetAttemptNode.clear();
+            widgetLayoutDirty = true;
+            scheduleNodeWidget();
+        });
+        QObject::connect(view, &MindMapView::nodeWidgetFocusChanged, this, [this] { updateCanvasBindings(); });
+        QObject::connect(qApp, &QApplication::focusChanged, this, [this] { updateCanvasBindings(); });
+        QObject::connect(view, &MindMapView::nativeGestureFinished, this, [this] {
+            if (widgetWaitingForGesture) scheduleNodeWidget();
+        });
         QObject::connect(view, &MindMapView::editRequested, editSelection, &QAction::trigger);
         QObject::connect(view, &MindMapView::linkEndpointChangeRequested, controller, &MindMapController::reconnectLink);
         QObject::connect(view, &MindMapView::linkCreationRequested, editor, [this](const QString &source, const QString &target) {
@@ -1980,6 +2138,7 @@ public:
         qApp->installEventFilter(this);
         controller->newDocument(QStringLiteral("Central topic"));
         updateActions();
+        scheduleNodeWidget();
     }
 };
 MindMapEditor::MindMapEditor(QWidget *parent) : MindMapEditor(EditorConfig{}, parent) {}
@@ -1990,6 +2149,9 @@ MindMapEditor::MindMapEditor(const EditorConfig &config, QWidget *parent)
     setFocusProxy(d->view);
 }
 MindMapEditor::~MindMapEditor() {
+    d->shuttingDown = true;
+    qApp->removeEventFilter(d.get());
+    d->view->retireNodeWidget();
     d->invalidateFormatting();
     // The host may have borrowed visual parenting; panel callbacks still use our model/view.
     delete d->properties.data();
@@ -1999,6 +2161,11 @@ MindMapEditor::~MindMapEditor() {
 QAction *MindMapEditor::commandAction(const QString &name) const {
     return name.isEmpty() ? nullptr : findChild<QAction *>(name, Qt::FindDirectChildrenOnly);
 }
+QWidget *MindMapEditor::nodeWidget() const {
+    return !d->shuttingDown && d->widgetAttemptDocument == d->controller->documentGeneration() &&
+        d->widgetAttemptNode == d->controller->selectedNodeId() ? d->view->nodeWidget() : nullptr;
+}
+void MindMapEditor::refreshNodeWidget() { if (!d->shuttingDown) d->requestNodeWidgetRefresh(); }
 QWidget *MindMapEditor::nodePropertiesPanel() const {
     if (!d->config.separateNodePropertiesPanel || !d->properties) return nullptr;
     d->properties->ensureNoteEditor();
@@ -2019,7 +2186,7 @@ void MindMapEditor::setSeparateNodePropertiesPanel(bool separate) {
         d->config.separateNodePropertiesPanel = target;
         if (d->properties) d->properties->setSeparated(target);
         if (!guard) return;
-        d->toggleProperties->setShortcuts(target || d->topicEditing
+        d->toggleProperties->setShortcuts(target || d->topicEditing || d->view->nodeWidgetHasFocus()
             ? QList<QKeySequence>{} : d->config.shortcuts.toggleProperties);
         if (!guard) return;
         QStringList keys;
@@ -2085,6 +2252,7 @@ void MindMapEditor::insertFromMimeData(const QString &nodeId, const QMimeData *s
     updateNode(nodeId, QJsonDocument(patch).toJson(QJsonDocument::Compact));
 }
 QPlainTextEdit *MindMapEditor::createNoteEditor(QWidget *parent) { return new QPlainTextEdit(parent); }
+QWidget *MindMapEditor::createNodeWidget(const QString &) { return nullptr; }
 void MindMapEditor::onNodeClicked(const QString &) {}
 void MindMapEditor::onNodeDoubleClicked(const QString &nodeId) {
     if (d->canActivateNode() && !isReadOnly() && d->controller->selectedNodeId() == nodeId)
@@ -2197,7 +2365,7 @@ bool MindMapEditor::focusNode(const QString &id) {
     if (!revealed || !current()) return false;
     d->view->centerNode(id);
     if (!current()) return false;
-    d->view->setFocus(Qt::OtherFocusReason);
+    d->view->focusCanvas();
     return true;
 }
 FindResult MindMapEditor::findText(const QString &text, Qt::CaseSensitivity sensitivity, bool backward, bool incremental) {
@@ -2231,7 +2399,7 @@ bool MindMapEditor::focusRoot() {
     if (!guard || nodes.empty() || !d->controller->selectNode(nodes.front().id)) return false;
     if (!guard) return true;
     d->view->centerNode(nodes.front().id);
-    d->view->setFocus(Qt::OtherFocusReason);
+    d->view->focusCanvas();
     return true;
 }
 }

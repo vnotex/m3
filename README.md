@@ -76,6 +76,18 @@ target_link_libraries(my_app PRIVATE m3::qt_editor)
 
 [`m3::qt::MindMapEditor`](include/m3/qt/editor.h) is a `QWidget` that owns its model. Hosts provide a `QApplication`, use the GUI thread, and retain control of file handling and URL activation. Selection, layout direction, zoom and pan are view state, not persisted JSON. Core-only package discovery does not require Qt.
 
+Subclasses may override `createNodeWidget(nodeId)` to return a new hidden parentless
+`QWidget` for the single visible selected node; the default returns null. The editor
+owns and embeds it below the node's content, reserving collision-aware native layout
+space. Creation is queued after construction/selection and never takes keyboard focus.
+`nodeWidget()` lends the current input; `nodeWidgetChanged(nodeId, widget)` reports
+installation or retirement (null). Use `QPointer` across callbacks. Selection changes,
+successful New/Open and `refreshNodeWidget()` retire/recreate it; failed loads retain it.
+Relayout, zoom, theme and size-hint changes keep the same input, focus and scroll state.
+Widget mouse/keyboard input stays local, including editable children of read-only maps.
+The widget and its layout reservation are excluded from JSON, history, clipboard and
+HTML/painter exports; hosts explicitly refresh only when their own node data changes.
+
 The node-properties divider is a flat one-pixel line matching its control borders.
 Properties styles use the Qt application palette's `Mid` role for borders/dividers
 and `Midlight` for hover fills. Hosts with custom themes must update those application

@@ -219,6 +219,58 @@ This is semantic node copying, not resource acquisition: URL/image records remai
 the destination resource-base policy. Hosts still own asset files and nonnative MIME insertion.
 Coverage: `m3_qt_clipboard` plus VNote's `nodeClipboardRoundTrip` integration case.
 
+### Selected-node widgets
+
+Override `MindMapEditor::createNodeWidget(nodeId)` to return a new hidden parentless
+embeddable QWidget, or nullptr (the default, with no proxy/reservation allocation).
+Do not return a shared widget, a parented input or an existing graphics-proxy widget.
+Native ownership begins on adoption; `nodeWidget()` and `nodeWidgetChanged` lend pointers,
+so retain them only through QPointer. Creation is coalesced on queued GUI turns after
+construction and outside model preparation, painting and native pointer gestures.
+Selection/factory/signal reentrancy must invalidate stale results without nested loops.
+
+Exactly one visible selected node may own a widget. Links, groups, empty/hidden/deleted
+nodes retire it; successful New/Open replaces content even when IDs are reused. Failed
+loads retain it. `refreshNodeWidget()` explicitly recreates host data; ordinary layout,
+theme/font and size-hint changes remeasure the existing input without losing focus/scroll.
+Invalidate the cached factory attempt when a live widget retires, even if a node/link/node
+selection sequence coalesces before the queued turn. An ordinary null factory result stays cached.
+An explicit Fit Page/Width includes queued widget creation and size changes once the
+coalesced widget update settles. Subsequent native navigation, pan or zoom cancels that
+fit intent, so a later widget relayout does not override an explicitly positioned camera.
+Keyboard/programmatic selection also completes its ensure-visible request after deferred
+widget adoption, including the whole node and widget at the existing zoom. Pointer selection
+retains its topic anchor for double-click continuity. Later selection/camera commands cancel
+any obsolete deferred reveal; widget creation and visibility completion never take focus.
+Explicit focusNode/focusRoot centering likewise completes against the enlarged node rather
+than degrading into a minimal reveal; subsequent camera input still supersedes it.
+Creation and selection never focus it. Child mouse grabs, wheel/context/drag and key input
+belong to the proxy, not canvas editing/panning/shortcuts, even when the map is read-only.
+Keep canvas/viewport drag admission enabled while a NodeWidget exists: QApplication
+otherwise rejects DragEnter before proxy routing. Native drop handlers still reject
+read-only/basic-mode map edits outside the embedded region; retirement restores the
+ordinary canvas admission policy.
+Context menus reach the hit child's normal QWidget policy without requiring or taking
+focus; keyboard context menus route from the canvas to its focused embedded child.
+Retirement clears the binding, blocks outward signals, disables/hides the input, detaches
+its proxy and defers deletion so an in-flight child callback can unwind safely. Do not
+disconnect Qt's internal ownership/model connections: destroyed() must remain deliverable.
+
+Cache QWidget measurements outside controller preparation. `NodePresentation::widgetRectangle`
+is a separate node-local strip; enlarged sizes enter the existing Qt-free `m3_layout_tree`
+before scene positioning. Translate the strip once for the live proxy. Keep that proxy
+out of PreparedScene ownership and detach it before install/showError/destruction deletes
+an old scene. Widget-only relayout preserves the selected topic's viewport anchor so a
+newly inserted input cannot swallow the second click of a native node double-click.
+Exports prepare widget-free geometry without hiding, moving or recreating live content;
+no widget state enters JSON, clipboard, history or dirty state. Coverage: `m3_qt_node_widget`.
+
+The factory widget is adopted into an internal zero-margin QWidget layout host and gets
+its own child proxy. QWidget::updateGeometry() only notifies a QWidget parent's layout;
+the host's LayoutRequest queues measurement, without polling or changing the public API.
+Hit/focus/grab ownership follows the nested proxy chain; nodeWidget()->graphicsProxyWidget()
+remains the factory widget's real proxy.
+
 ### Node-properties placement
 
 Each editor owns one node-properties panel. `EditorConfig::separateNodePropertiesPanel`

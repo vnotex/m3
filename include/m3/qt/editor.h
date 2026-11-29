@@ -343,6 +343,13 @@ public:
     // tearing down its model, even while externally parented. Independent deletion
     // by the host is supported: subsequent calls return null, with no replacement.
     QWidget *nodePropertiesPanel() const;
+    // Borrowed transient widget for the singular visible selected node; null by default.
+    // Creation is queued after construction/selection. The editor owns the widget;
+    // use QPointer across selection, replacement, refresh or signal callbacks.
+    QWidget *nodeWidget() const;
+    // Queue recreation for changed host data. Layout/theme/size changes instead retain
+    // the same input, focus and scroll state. Never commits or changes document history.
+    void refreshNodeWidget();
     // Move the same panel without committing drafts or changing document/view state.
     // Emits the paired signals below only on real transitions. Each direction first
     // reparents the panel to this editor; separated presentation starts hidden.
@@ -555,6 +562,9 @@ signals:
     // A deleted panel is never replaced; no Changed signal follows editor destruction.
     void nodePropertiesPanelAboutToChange();
     void nodePropertiesPanelChanged();
+    // Installed widget, or nullptr when the previous node's widget is retired.
+    // IDs/pointers are borrowed during the signal; callbacks may change selection/load.
+    void nodeWidgetChanged(const QString &nodeId, QWidget *widget);
     // View-only scale or zoomMode() changes, including new/load reset and deferred fit.
     // fit means Width or Page; query zoomMode() to distinguish them.
     // Mode transitions emit even at the same scale; pan never emits.
@@ -596,6 +606,14 @@ signals:
     // during this call. Hosts own their actions and file/export policy.
     void backgroundContextMenuRequested(QMenu *menu);
 protected:
+    // Optional selected-node content, laid out below topic/tags/image by the native
+    // layout engine. Default nullptr allocates no proxy or geometry reservation.
+    // Return a NEW hidden parentless embeddable QWidget (not an existing proxy widget).
+    // Called on a queued GUI turn, never from the base constructor or preparation/paint.
+    // Input belongs to the widget even in read-only maps; creation never focuses it.
+    // New/load, another selection or explicit refresh replaces it; failed load retains it.
+    // Transient widget content and layout reservation are absent from all exports/history.
+    virtual QWidget *createNodeWidget(const QString &nodeId);
     // Generic node gestures after native hit testing and singular selection. Read-only
     // maps still dispatch. Controls, drags, modified/group gestures and programmatic
     // selection/navigation do not invoke these hooks. nodeClicked still observes a

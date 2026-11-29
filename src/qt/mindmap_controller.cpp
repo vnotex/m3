@@ -684,7 +684,7 @@ QString MindMapController::toHtml() {
     try {
         const auto document = currentSnapshot;
         HtmlMap map;
-        auto presentation = prepare(document, direction, collapsedNodes, true, 0, &map);
+        auto presentation = prepare(document, direction, collapsedNodes, true, 0, &map, false);
         view.renderHtmlMap(std::move(presentation), map);
         return encodeHtml(document, map);
     } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); return {}; }
@@ -696,14 +696,14 @@ bool MindMapController::renderMap(QPainter &painter, const QRectF &target) {
             target.width() <= 0 || target.height() <= 0)
             throw std::runtime_error("Invalid painter or target for map rendering");
         auto collapsed = collapsedNodes;
-        auto presentation = prepare(currentSnapshot, direction, collapsed);
+        auto presentation = prepare(currentSnapshot, direction, collapsed, true, 0, nullptr, false);
         view.renderMap(std::move(presentation), painter, target);
         return true;
     } catch (const std::exception &e) { return fail(QString::fromUtf8(e.what())); }
 }
 Presentation MindMapController::prepare(const QByteArray &json,
                                        MindMapEditor::LayoutDirection requested, QSet<QString> &collapsed,
-                                       bool useImageCache, int initialLevels, HtmlMap *html) {
+                                       bool useImageCache, int initialLevels, HtmlMap *html, bool includeNodeWidget) {
     const auto data = Json::parse(json.constData(), json.constData() + json.size());
     const auto &nodes = data.at("nodes");
     std::unordered_map<std::string, const Json *> index;
@@ -791,7 +791,7 @@ Presentation MindMapController::prepare(const QByteArray &json,
         node.hasChildren = children.empty() == false;
         node.style = nodeStyle(record.at("style"));
         if (!node.style.branchColor.isValid()) node.style.branchColor = frame.inheritedBranchColor;
-        view.prepare(node);
+        view.prepare(node, includeNodeWidget && frame.visible);
         const size_t position = sizes.size();
         sizes.push_back({frame.parent, node.rectangle.width(), node.rectangle.height()});
         // Preorder follows declared children, not the flat JSON record order.
@@ -872,7 +872,7 @@ bool MindMapController::replace(Map candidate) {
     try {
         auto bytes = snapshot(candidate.get());
         QSet<QString> collapsed;
-        auto presentation = prepare(bytes, direction, collapsed, false, initialVisibleLevels);
+        auto presentation = prepare(bytes, direction, collapsed, false, initialVisibleLevels, nullptr, false);
         const QString root = presentation.nodes.front().id;
         std::vector<HistoryState> baseline;
         baseline.push_back({bytes, {root}, {}});
@@ -885,6 +885,7 @@ bool MindMapController::replace(Map candidate) {
         collapsedNodes.swap(collapsed);
         clearFind();
         ++documentRevision;
+        ++documentEpoch;
         imageResources.clear();
         ++imageGeneration;
         return finishChange(std::move(presentation), true);

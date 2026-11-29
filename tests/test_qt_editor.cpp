@@ -33,6 +33,7 @@
 #include <QFocusEvent>
 #include <QGraphicsItem>
 #include <QGraphicsPathItem>
+#include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
@@ -45,6 +46,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QMainWindow>
 #include <QMenu>
@@ -17319,6 +17321,518 @@ static void history_case() {
     history_text_scope_case();
 }
 
+class NodeWidgetPaintMarker final : public QWidget {
+public:
+    explicit NodeWidgetPaintMarker(QWidget *parent) : QWidget(parent) { setFixedHeight(24); }
+    bool reversed = false;
+    static QColor firstColor() { return QColor(0xd1, 0x17, 0xe3); }
+    static QColor secondColor() { return QColor(0x18, 0xcf, 0x61); }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.fillRect(QRect(0, 0, width() / 2, height()), reversed ? secondColor() : firstColor());
+        painter.fillRect(QRect(width() / 2, 0, width() - width() / 2, height()), reversed ? firstColor() : secondColor());
+    }
+};
+
+class NodeWidgetPanel final : public QWidget {
+public:
+    NodeWidgetPanel() {
+        auto *layout = new QVBoxLayout(this);
+        paintMarker = new NodeWidgetPaintMarker(this);
+        layout->addWidget(paintMarker);
+        line = new QLineEdit(this);
+        line->setObjectName(QStringLiteral("embeddedLine"));
+        list = new QListWidget(this);
+        for (int i = 0; i < 40; ++i) list->addItem(QStringLiteral("Transient occurrence %1").arg(i));
+        button = new QPushButton(QStringLiteral("Refresh host data"), this);
+        layout->addWidget(line);
+        layout->addWidget(list, 1);
+        layout->addWidget(button);
+        setMinimumSize(220, 180);
+        setMaximumSize(500, 420);
+        setFocusProxy(line);
+    }
+    NodeWidgetPaintMarker *paintMarker;
+    QLineEdit *line;
+    QListWidget *list;
+    QPushButton *button;
+    QSize hint{300, 240};
+    QSize sizeHint() const override { return hint; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return hint.height() + (width - hint.width()) / 2; }
+};
+class NodeWidgetEditor final : public NodeGestureEditor {
+public:
+    explicit NodeWidgetEditor(const m3::qt::EditorConfig &config = RawLabelConfig{}) : NodeGestureEditor(config) {}
+    bool initialized = true;
+    int factoryCalls = 0;
+    std::function<QWidget *(const QString &)> factory;
+protected:
+    QWidget *createNodeWidget(const QString &id) override {
+        CHECK(initialized);
+        ++factoryCalls;
+        const auto callback = factory;
+        return callback ? callback(id) : new NodeWidgetPanel;
+    }
+};
+static QPoint embeddedPoint(Editor &editor, QWidget *child, const QPoint &position) {
+    auto *widget = editor.nodeWidget();
+    CHECK(widget && widget->graphicsProxyWidget());
+    return graphics(editor).mapFromScene(widget->graphicsProxyWidget()->mapToScene(child->mapTo(widget, position)));
+}
+static void node_widget_case() {
+    RawLabelConfig config;
+    config.autoRandomBranchColor = false;
+    config.confirmSubtreeDeletion = false;
+    config.initialVisibleLevels = 0;
+    NodeWidgetEditor editor(config);
+    CHECK(editor.factoryCalls == 0 && !editor.nodeWidget());
+    CHECK(editor.newDocument(QStringLiteral("Root")));
+    const QString a = editor.addNode(QStringLiteral("root"), QStringLiteral("Alpha"));
+    const QString b = editor.addNode(QStringLiteral("root"), QStringLiteral("Beta"));
+    const QString c = editor.addNode(a, QStringLiteral("Child"));
+    CHECK(!a.isEmpty() && !b.isEmpty() && !c.isEmpty());
+    CHECK(editor.selectNode(QStringLiteral("root")));
+    const QByteArray document = editor.toJson();
+    const bool undoAvailable = editor.canUndo();
+    QSignalSpy changed(&editor, &Editor::documentChanged);
+    QSignalSpy widgetChanged(&editor, &Editor::nodeWidgetChanged);
+    editor.fitToContents(); // Requested before deferred factory creation, as in Graph hosts.
+    showEditor(editor);
+    CHECK(editor.factoryCalls == 1 && editor.nodeWidget());
+    CHECK(widgetChanged.count() == 1 && widgetChanged.front().at(0).toString() == QStringLiteral("root"));
+    auto *panel = dynamic_cast<NodeWidgetPanel *>(editor.nodeWidget());
+    CHECK(panel && panel->graphicsProxyWidget());
+    auto &view = graphics(editor);
+    QPointer<QWidget> retained = panel;
+    QPointer<QGraphicsProxyWidget> retainedProxy = panel->graphicsProxyWidget();
+    CHECK(retainedProxy->scene() == view.scene() && retainedProxy->isVisible());
+    CHECK(view.hasFocus() && !panel->line->hasFocus());
+    const QRectF fittedViewport(view.viewport()->rect());
+    CHECK(fittedViewport.adjusted(-3, -3, 3, 3).contains(view.mapFromScene(renderedBounds(editor)).boundingRect()));
+    CHECK(fittedViewport.adjusted(-3, -3, 3, 3).contains(view.mapFromScene(topicRect(editor, QStringLiteral("Root"))).boundingRect()));
+    CHECK(fittedViewport.adjusted(-3, -3, 3, 3).contains(view.mapFromScene(retainedProxy->sceneBoundingRect()).boundingRect()));
+    const auto checkViewportMarker = [&](NodeWidgetPanel *currentPanel) {
+        auto *marker = currentPanel->paintMarker;
+        CHECK(marker->isVisible() && currentPanel->graphicsProxyWidget()->scene() == view.scene());
+        // Render the actual graphics viewport, never the embedded QWidget itself:
+        // this exercises scene traversal, nested proxies, clipping and transforms.
+        const QPixmap viewportPixels = view.viewport()->grab();
+        const QImage image = viewportPixels.toImage();
+        CHECK(!image.isNull());
+        const qreal ratio = viewportPixels.devicePixelRatio();
+        for (int half = 0; half < 2; ++half) {
+            const QRect local(half * marker->width() / 2 + 4, 4, marker->width() / 2 - 8, marker->height() - 8);
+            const QRect inPanel(marker->mapTo(currentPanel, local.topLeft()), local.size());
+            const QRectF inViewport = view.viewportTransform().mapRect(currentPanel->graphicsProxyWidget()->mapRectToScene(inPanel));
+            CHECK(QRectF(view.viewport()->rect()).contains(inViewport));
+            const QRect pixels(int(std::ceil(inViewport.left() * ratio)), int(std::ceil(inViewport.top() * ratio)),
+                               int(std::floor(inViewport.width() * ratio)) - 1, int(std::floor(inViewport.height() * ratio)) - 1);
+            CHECK(pixels.width() > 2 && pixels.height() > 2 && image.rect().contains(pixels));
+            const QColor expected = (half == 0) != marker->reversed ? NodeWidgetPaintMarker::firstColor() : NodeWidgetPaintMarker::secondColor();
+            int matchingPixels = 0;
+            for (int y = pixels.top(); y <= pixels.bottom(); ++y)
+                for (int x = pixels.left(); x <= pixels.right(); ++x)
+                    if (image.pixelColor(x, y) == expected) ++matchingPixels;
+            CHECK(matchingPixels * 10 >= pixels.width() * pixels.height() * 9);
+        }
+    };
+    checkViewportMarker(panel);
+    panel->paintMarker->reversed = true;
+    panel->paintMarker->update();
+    pump();
+    checkViewportMarker(panel); // Live updates must not show stale or blank proxy pixels.
+    panel->paintMarker->reversed = false;
+    panel->paintMarker->update();
+    pump();
+    const QPoint rootClick = view.mapFromScene(textItem(editor, QStringLiteral("Root"))->sceneBoundingRect().center());
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, rootClick);
+    CHECK(view.mapFromScene(textItem(editor, QStringLiteral("Root"))->sceneBoundingRect().center()) == rootClick);
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, rootClick);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, rootClick);
+    CHECK(editor.doubles == QStringList{QStringLiteral("root")});
+    CHECK(editor.selectNode(QStringLiteral("root")));
+    pump();
+    CHECK(editor.nodeWidget() == retained && editor.factoryCalls == 1 && view.hasFocus());
+
+    RawLabelEditor plain(config);
+    CHECK(plain.loadJson(document));
+    showEditor(plain);
+    CHECK(!plain.nodeWidget());
+    for (auto *item : graphics(plain).scene()->items()) CHECK(!dynamic_cast<QGraphicsProxyWidget *>(item));
+    const auto plainRoot = topicRect(plain, QStringLiteral("Root"));
+    plain.refreshNodeWidget();
+    pump();
+    CHECK(!plain.nodeWidget() && topicRect(plain, QStringLiteral("Root")) == plainRoot);
+    CHECK(topicRect(editor, QStringLiteral("Root")).height() > plainRoot.height() + 180);
+    for (const auto direction : {Editor::LayoutDirection::Balanced, Editor::LayoutDirection::Left,
+                                  Editor::LayoutDirection::Right, Editor::LayoutDirection::Outline}) {
+        CHECK(editor.setLayoutDirection(direction));
+        CHECK(plain.setLayoutDirection(direction));
+        pump();
+        CHECK(editor.nodeWidget() == retained && panel->graphicsProxyWidget() == retainedProxy);
+        const std::vector<QRectF> nodes{topicRect(editor, QStringLiteral("Root")), topicRect(editor, QStringLiteral("Alpha")),
+            topicRect(editor, QStringLiteral("Beta")), topicRect(editor, QStringLiteral("Child"))};
+        CHECK(nodes.front().contains(retainedProxy->sceneBoundingRect()));
+        CHECK(retainedProxy->sceneBoundingRect().top() > textItem(editor, QStringLiteral("Root"))->sceneBoundingRect().bottom());
+        for (size_t i = 0; i < nodes.size(); ++i)
+            for (size_t j = i + 1; j < nodes.size(); ++j) CHECK(!nodes[i].intersects(nodes[j]));
+        assertTreeConnectors(editor, nodes);
+        // Both the transient pixels and the enlarged layout strip are export-free.
+        CHECK(editor.toHtml() == plain.toHtml());
+        QImage withWidget(600, 450, QImage::Format_ARGB32_Premultiplied), withoutWidget(withWidget.size(), withWidget.format());
+        withWidget.fill(Qt::transparent);
+        withoutWidget.fill(Qt::transparent);
+        { QPainter painter(&withWidget); CHECK(editor.renderMap(painter, QRectF(0, 0, 600, 450))); }
+        { QPainter painter(&withoutWidget); CHECK(plain.renderMap(painter, QRectF(0, 0, 600, 450))); }
+        CHECK(withWidget == withoutWidget);
+        CHECK(editor.nodeWidget() == retained && retainedProxy->isVisible());
+    }
+    CHECK(editor.toJson() == document && changed.isEmpty() && editor.canUndo() == undoAvailable);
+    CHECK(editor.factoryCalls == 1);
+    plain.hide();
+    editor.activateWindow();
+    view.setFocus();
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Right));
+    editor.resetZoom();
+    CHECK(editor.focusNode(a));
+    CHECK(!editor.nodeWidget()); // Never lend the previously selected root while creation is queued.
+    pump();
+    CHECK(!retained && !retainedProxy);
+    panel = dynamic_cast<NodeWidgetPanel *>(editor.nodeWidget());
+    CHECK(panel && editor.factoryCalls == 2 && view.hasFocus());
+    checkViewportMarker(panel); // A different selected node is painted after scene replacement.
+    retained = panel;
+    CHECK(panel->parentWidget() && panel->parentWidget()->layout());
+    CHECK(panel->graphicsProxyWidget()->parentItem());
+    retainedProxy = panel->graphicsProxyWidget();
+    const auto nodeBeforeResize = topicRect(editor, QStringLiteral("Alpha"));
+    panel->hint = QSize(360, 280);
+    panel->updateGeometry();
+    pump();
+    CHECK(panel->size() == panel->hint);
+    CHECK(topicRect(editor, QStringLiteral("Alpha")).height() > nodeBeforeResize.height());
+    panel->resize(400, 300);
+    pump();
+    CHECK(panel->width() == 400 && panel->height() == panel->heightForWidth(400));
+    CHECK(topicRect(editor, QStringLiteral("Alpha")).contains(retainedProxy->sceneBoundingRect()));
+
+    for (const bool readOnly : {false, true}) {
+        editor.setReadOnly(readOnly);
+        CHECK(view.acceptDrops() && view.viewport()->acceptDrops());
+        const QByteArray beforeInput = editor.toJson();
+        const int factories = editor.factoryCalls;
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+            embeddedPoint(editor, panel->line, panel->line->rect().center()));
+        pump();
+        CHECK(panel->line->hasFocus());
+        CHECK(editor.commandAction(QStringLiteral("addChild"))->shortcuts().isEmpty());
+        panel->line->clear();
+        QTest::keyClicks(&view, "local input");
+        CHECK(panel->line->text() == QStringLiteral("local input"));
+        QTest::keyClick(&view, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(&view, Qt::Key_C, Qt::ControlModifier);
+        CHECK(QApplication::clipboard()->text() == QStringLiteral("local input"));
+        CHECK(editor.selectedText() == QStringLiteral("local input"));
+        QTest::keyClick(&view, Qt::Key_Delete);
+        CHECK(panel->line->text().isEmpty());
+        QTest::keyClick(&view, Qt::Key_Z, Qt::ControlModifier);
+        CHECK(panel->line->text() == QStringLiteral("local input"));
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QTest::keyClick(&view, Qt::Key_Return);
+        QTest::keyClick(&view, Qt::Key_Left);
+        const qreal zoom = editor.zoomFactor();
+        for (const auto *name : {"undo", "redo", "addChild", "addSibling", "deleteSelection", "toggleExpanded",
+                                "selectRoot", "selectChild", "selectParent", "clearSelection", "copy", "paste",
+                                "zoomIn", "resetZoom", "editSelection", "editTopic", "toggleProperties", "showHelp"})
+            editor.commandAction(QString::fromLatin1(name))->trigger();
+        CHECK(editor.selectedNodeId() == a && editor.zoomFactor() == zoom);
+        CHECK(editor.toJson() == beforeInput && editor.factoryCalls == factories);
+        CHECK(editor.nodeWidget() == retained && panel->line->isEnabled() && !panel->line->isReadOnly());
+        int contextMenus = 0;
+        panel->line->setContextMenuPolicy(Qt::CustomContextMenu);
+        const auto contextConnection = QObject::connect(panel->line, &QWidget::customContextMenuRequested,
+            &editor, [&](const QPoint &) { ++contextMenus; });
+        QPoint linePoint = embeddedPoint(editor, panel->line, panel->line->rect().center());
+        QContextMenuEvent context(QContextMenuEvent::Mouse, linePoint, view.viewport()->mapToGlobal(linePoint));
+        QCoreApplication::sendEvent(view.viewport(), &context);
+        CHECK(contextMenus == 1);
+        CHECK(editor.selectedNodeId() == a);
+        QContextMenuEvent keyboardContext(QContextMenuEvent::Keyboard, QPoint(-1, -1), QPoint(-1, -1));
+        QCoreApplication::sendEvent(&view, &keyboardContext);
+        CHECK(contextMenus == 2);
+        CHECK(editor.selectedNodeId() == a && panel->line->hasFocus());
+        CHECK(editor.focusNode(a));
+        const QPointer<QWidget> canvasFocus = QApplication::focusWidget();
+        linePoint = embeddedPoint(editor, panel->line, panel->line->rect().center());
+        QContextMenuEvent unfocusedContext(QContextMenuEvent::Mouse, linePoint, view.viewport()->mapToGlobal(linePoint));
+        QCoreApplication::sendEvent(view.viewport(), &unfocusedContext);
+        CHECK(contextMenus == 3 && editor.selectedNodeId() == a);
+        CHECK(QApplication::focusWidget() == canvasFocus && !panel->line->hasFocus());
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, linePoint);
+        CHECK(panel->line->hasFocus());
+        QObject::disconnect(contextConnection);
+        panel->line->clear();
+        QMimeData mime;
+        mime.setText(QStringLiteral("Dropped child text"));
+        const QPoint entryPoint = readOnly ? blankPoint(view) : linePoint;
+        QDragEnterEvent enter(entryPoint, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(view.viewport(), &enter);
+        CHECK(enter.isAccepted());
+        QDragMoveEvent move(linePoint, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(view.viewport(), &move);
+        CHECK(move.isAccepted());
+        QDropEvent drop(QPointF(linePoint), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(view.viewport(), &drop);
+        CHECK(drop.isAccepted() && panel->line->text() == QStringLiteral("Dropped child text"));
+        CHECK(editor.toJson() == beforeInput);
+    }
+    editor.setReadOnly(false);
+    panel->line->setCursorPosition(3);
+    panel->list->verticalScrollBar()->setValue(12);
+    const int listScroll = panel->list->verticalScrollBar()->value();
+    auto style = config.style;
+    style.fontPointSize = 13;
+    editor.setStyle(style);
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Balanced));
+    pump();
+    CHECK(editor.nodeWidget() == retained && retainedProxy->scene() == view.scene());
+    CHECK(panel->line->hasFocus() && panel->line->cursorPosition() == 3);
+    CHECK(panel->list->verticalScrollBar()->value() == listScroll);
+    CHECK(editor.factoryCalls == 2 && editor.toJson() == document);
+    editor.zoom(0.8);
+    editor.resize(1100, 760);
+    pump();
+    assertFit(editor);
+    CHECK(editor.nodeWidget() == retained);
+    editor.resetZoom();
+    CHECK(editor.focusNode(a));
+    pump();
+    CHECK(!editor.commandAction(QStringLiteral("addChild"))->shortcuts().isEmpty());
+    QTest::keyClick(&view, Qt::Key_F2);
+    auto *draft = activeTopicInput(editor);
+    CHECK(draft && draft->hasFocus());
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Right));
+    pump();
+    CHECK(activeTopicInput(editor) == draft && draft->hasFocus() && editor.nodeWidget() == retained);
+    CHECK(editor.discardActiveEdit());
+    CHECK(editor.focusNode(a));
+    pump();
+    int listClicks = 0, listDoubles = 0;
+    QObject::connect(panel->list, &QListWidget::itemClicked, &editor, [&] { ++listClicks; });
+    QObject::connect(panel->list, &QListWidget::itemDoubleClicked, &editor, [&] { ++listDoubles; });
+    panel->list->scrollToTop();
+    const QPoint row = embeddedPoint(editor, panel->list->viewport(), panel->list->visualItemRect(panel->list->item(0)).center());
+    const int nativeClicks = editor.clicks.size(), nativeDoubles = editor.doubles.size();
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, row);
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, row);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, row);
+    pump();
+    CHECK(listClicks >= 1 && listDoubles == 1);
+    CHECK(editor.clicks.size() == nativeClicks && editor.doubles.size() == nativeDoubles);
+    const qreal wheelZoom = editor.zoomFactor();
+    const QPoint canvasScroll(view.horizontalScrollBar()->value(), view.verticalScrollBar()->value());
+    wheel(view, row, -120, Qt::NoModifier);
+    CHECK(panel->list->verticalScrollBar()->value() > 0);
+    wheel(view, row, -120, Qt::ControlModifier);
+    CHECK(editor.zoomFactor() == wheelZoom);
+    CHECK(QPoint(view.horizontalScrollBar()->value(), view.verticalScrollBar()->value()) == canvasScroll);
+    // Child grabs retain their release even outside the widget's rectangle.
+    QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, row);
+    const QPoint outside = blankPoint(view);
+    movePointer(view, outside, Qt::LeftButton);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, outside);
+    pump();
+    CHECK(editor.selectedNodeId() == a && editor.toJson() == document);
+
+    // Insertion after the first click must not move its topic underneath the second.
+    view.setFocus();
+    CHECK(editor.focusNode(b));
+    pump();
+    CHECK(editor.focusNode(a));
+    pump();
+    editor.clicks.clear(); editor.doubles.clear();
+    view.ensureVisible(topicRect(editor, QStringLiteral("Beta")), 0, 0);
+    pump();
+    const QPoint betaPoint = view.mapFromScene(textItem(editor, QStringLiteral("Beta"))->sceneBoundingRect().center());
+    QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, betaPoint);
+    pump();
+    CHECK(editor.selectedNodeId() == b && !editor.nodeWidget());
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, betaPoint);
+    pump();
+    CHECK(editor.clicks == QStringList{b} && editor.nodeWidget());
+    const QPoint betaAfter = view.mapFromScene(textItem(editor, QStringLiteral("Beta"))->sceneBoundingRect().center());
+    CHECK((betaAfter - betaPoint).manhattanLength() <= 2);
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, betaPoint);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, betaPoint);
+    pump();
+    CHECK(editor.doubles == QStringList{b});
+
+    const QString link = editor.addLink(a, b, true, QStringLiteral("Reference"));
+    CHECK(!link.isEmpty());
+    CHECK(editor.selectNode(a)); pump();
+    retained = editor.nodeWidget();
+    panel = dynamic_cast<NodeWidgetPanel *>(retained.data());
+    CHECK(panel);
+    editor.fitToContents();
+    pump();
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+        embeddedPoint(editor, panel->list->viewport(), panel->list->visualItemRect(panel->list->item(0)).center()));
+    QTest::keyClick(&view, Qt::Key_Down);
+    QTest::keyClick(&view, Qt::Key_Return);
+    const int beforeReselection = editor.factoryCalls;
+    CHECK(editor.selectLink(link) && !editor.nodeWidget());
+    CHECK(editor.selectNode(a) && !editor.nodeWidget());
+    // No event processing between the two selections: a null accessor is
+    // synchronous, but retirement still invalidates the previous factory attempt.
+    pump();
+    CHECK(!retained && editor.nodeWidget() && editor.factoryCalls == beforeReselection + 1);
+    CHECK(editor.zoomMode() == Editor::ZoomMode::Page);
+    retained = editor.nodeWidget();
+    CHECK(editor.selectLink(link) && !editor.nodeWidget());
+    pump(); CHECK(!retained && !editor.nodeWidget());
+    CHECK(editor.findText(QStringLiteral("Reference"), Qt::CaseSensitive).totalMatches == 1);
+    CHECK(editor.selectedLinkId() == link && !editor.nodeWidget());
+    CHECK(editor.selectNode(a)); pump();
+    retained = editor.nodeWidget();
+    const QPoint betaGroup = view.mapFromScene(textItem(editor, QStringLiteral("Beta"))->sceneBoundingRect().center());
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::ControlModifier, betaGroup);
+    CHECK(editor.selectedNodeIds().size() == 2 && !editor.nodeWidget());
+    pump(); CHECK(!retained);
+    CHECK(editor.selectNode(c)); pump();
+    retained = editor.nodeWidget();
+    CHECK(editor.setExpanded(a, false)); pump();
+    CHECK(!retained && editor.selectedNodeId() != c);
+    CHECK(editor.revealNode(c)); pump();
+    retained = editor.nodeWidget();
+    CHECK(editor.removeNode(c)); pump(); CHECK(!retained);
+    editor.clearSelection(); pump(); CHECK(!editor.nodeWidget());
+    CHECK(editor.selectNode(a)); pump();
+    retained = editor.nodeWidget();
+    const QByteArray current = editor.toJson();
+    CHECK(!editor.loadJson(QByteArray("not json")));
+    pump(); CHECK(editor.nodeWidget() == retained);
+    CHECK(editor.loadJson(current) && !editor.nodeWidget());
+    pump(); CHECK(!retained && editor.nodeWidget());
+    retained = editor.nodeWidget();
+    CHECK(editor.newDocument(QStringLiteral("Replacement")) && !editor.nodeWidget());
+    pump(); CHECK(!retained && editor.nodeWidget());
+
+    // Explicit host refresh is deferred and safe inside a child signal.
+    panel = dynamic_cast<NodeWidgetPanel *>(editor.nodeWidget());
+    retained = panel;
+    QObject::connect(panel->button, &QPushButton::clicked, &editor, [&] { editor.refreshNodeWidget(); });
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+        embeddedPoint(editor, panel->button, panel->button->rect().center()));
+    CHECK(!editor.nodeWidget());
+    pump(); CHECK(!retained && editor.nodeWidget());
+    const int beforeRefresh = editor.factoryCalls;
+    retained = editor.nodeWidget();
+    editor.refreshNodeWidget(); editor.refreshNodeWidget();
+    pump(); CHECK(!retained && editor.factoryCalls == beforeRefresh + 1);
+
+    // Width-fit follows deferred QWidget size changes, but subsequent panning
+    // owns the camera even while zoomMode still reports the last fit mode.
+    panel = dynamic_cast<NodeWidgetPanel *>(editor.nodeWidget());
+    CHECK(panel);
+    editor.fitToWidth();
+    const qreal widthFitScale = editor.zoomFactor();
+    panel->hint += QSize(40, 20);
+    panel->updateGeometry();
+    pump();
+    CHECK(editor.zoomMode() == Editor::ZoomMode::Width && editor.zoomFactor() < widthFitScale);
+    const QRect fittedWidth = view.mapFromScene(view.scene()->sceneRect()).boundingRect();
+    CHECK(qAbs(fittedWidth.width() - view.viewport()->width()) <= 8);
+    const QPoint panStart = blankPoint(view);
+    dragMiddle(view, panStart, panStart + QPoint(24, 20));
+    const qreal pannedScale = editor.zoomFactor();
+    const QPoint pannedTopic = view.mapFromScene(textItem(editor, QStringLiteral("Replacement"))->sceneBoundingRect().center());
+    panel->hint += QSize(40, 20);
+    panel->updateGeometry();
+    pump();
+    CHECK(editor.nodeWidget() == panel && editor.zoomFactor() == pannedScale && editor.zoomMode() == Editor::ZoomMode::Width);
+    CHECK((view.mapFromScene(textItem(editor, QStringLiteral("Replacement"))->sceneBoundingRect().center()) - pannedTopic).manhattanLength() <= 2);
+
+    // Keyboard/API selection reveals the full node after its deferred widget
+    // grows it, at the existing zoom and without moving focus into the widget.
+    NodeWidgetEditor visibility(config);
+    CHECK(visibility.loadJson(document));
+    visibility.setReadOnly(true);
+    visibility.fitToContents();
+    showEditor(visibility);
+    auto &visibilityView = graphics(visibility);
+    const qreal navigationZoom = visibility.zoomFactor();
+    QTest::keyClick(&visibilityView, Qt::Key_Right);
+    CHECK(visibility.selectedNodeId() == a && !visibility.nodeWidget());
+    pump();
+    CHECK(visibility.nodeWidget() && visibility.zoomFactor() == navigationZoom && visibilityView.hasFocus());
+    CHECK(visibilityView.viewport()->rect().contains(visibilityView.mapFromScene(topicRect(visibility, QStringLiteral("Alpha"))).boundingRect()));
+    CHECK(visibilityView.viewport()->rect().contains(visibilityView.mapFromScene(visibility.nodeWidget()->graphicsProxyWidget()->sceneBoundingRect()).boundingRect()));
+    CHECK(visibility.selectNode(b) && !visibility.nodeWidget());
+    pump();
+    CHECK(visibility.nodeWidget() && visibility.zoomFactor() == navigationZoom && visibilityView.hasFocus());
+    CHECK(visibilityView.viewport()->rect().contains(visibilityView.mapFromScene(topicRect(visibility, QStringLiteral("Beta"))).boundingRect()));
+    visibility.clearSelection();
+    pump();
+    CHECK(visibility.focusNode(b));
+    pump();
+    CHECK(visibility.nodeWidget() && visibility.zoomFactor() == navigationZoom && visibilityView.hasFocus());
+    CHECK((visibilityView.mapFromScene(topicRect(visibility, QStringLiteral("Beta")).center()) - visibilityView.viewport()->rect().center()).manhattanLength() <= 2);
+    CHECK(visibility.selectNode(a) && !visibility.nodeWidget());
+    const QPoint navigationPanStart = blankPoint(visibilityView);
+    QTest::mousePress(visibilityView.viewport(), Qt::MiddleButton, Qt::NoModifier, navigationPanStart, 0);
+    movePointer(visibilityView, navigationPanStart + QPoint(24, 20), Qt::MiddleButton);
+    QTest::mouseRelease(visibilityView.viewport(), Qt::MiddleButton, Qt::NoModifier, navigationPanStart + QPoint(24, 20), 0);
+    const QPoint navigationPanTopic = visibilityView.mapFromScene(textItem(visibility, QStringLiteral("Alpha"))->sceneBoundingRect().center());
+    pump();
+    CHECK(visibility.nodeWidget() && visibility.zoomFactor() == navigationZoom);
+    CHECK((visibilityView.mapFromScene(textItem(visibility, QStringLiteral("Alpha"))->sceneBoundingRect().center()) - navigationPanTopic).manhattanLength() <= 2);
+
+    // Reentrant factories and publications never install a stale binding.
+    NodeWidgetEditor reentrant(config);
+    const QString next = reentrant.addNode(QStringLiteral("root"), QStringLiteral("Next"));
+    CHECK(reentrant.selectNode(QStringLiteral("root")));
+    QPointer<QWidget> stale;
+    reentrant.factory = [&](const QString &id) -> QWidget * {
+        auto *widget = new NodeWidgetPanel;
+        if (id == QStringLiteral("root")) { stale = widget; CHECK(reentrant.selectNode(next)); }
+        return widget;
+    };
+    showEditor(reentrant);
+    pump();
+    CHECK(!stale && reentrant.selectedNodeId() == next && reentrant.nodeWidget());
+    QObject::connect(&reentrant, &Editor::nodeWidgetChanged, &reentrant, [&](const QString &, QWidget *widget) {
+        if (widget) reentrant.clearSelection();
+    });
+    reentrant.refreshNodeWidget(); pump(); pump();
+    CHECK(!reentrant.nodeWidget() && reentrant.selectedNodeId().isEmpty());
+
+    QPointer<NodeWidgetEditor> destroyed = new NodeWidgetEditor(config);
+    destroyed->factory = [destroyed](const QString &) -> QWidget * {
+        auto *widget = new NodeWidgetPanel;
+        delete destroyed.data();
+        return widget;
+    };
+    pump(); CHECK(!destroyed);
+    destroyed = new NodeWidgetEditor(config);
+    QObject::connect(destroyed, &Editor::nodeWidgetChanged, destroyed, [destroyed](const QString &, QWidget *widget) {
+        if (widget) delete destroyed.data();
+    });
+    pump(); CHECK(!destroyed);
+    destroyed = new NodeWidgetEditor(config);
+    pump();
+    QPointer<QWidget> owned = destroyed->nodeWidget();
+    CHECK(owned);
+    QPointer<QGraphicsProxyWidget> ownedProxy = owned->graphicsProxyWidget();
+    int widgetDestructions = 0, proxyDestructions = 0;
+    QObject::connect(owned, &QObject::destroyed, qApp, [&] { ++widgetDestructions; });
+    QObject::connect(ownedProxy, &QObject::destroyed, qApp, [&] { ++proxyDestructions; });
+    delete destroyed.data();
+    pump();
+    CHECK(!owned && !ownedProxy && widgetDestructions == 1 && proxyDestructions == 1);
+}
+
 int main(int argc, char **argv) {
     try {
         if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", QByteArray("offscreen"));
@@ -17348,6 +17862,7 @@ int main(int argc, char **argv) {
         else if (name == "multi_selection") multi_selection_case();
         else if (name == "node_drag") node_drag_case();
         else if (name == "node_click") node_click_case();
+        else if (name == "node_widget") node_widget_case();
         else if (name == "properties") properties_case();
         else if (name == "formatting_toolbar") formatting_toolbar_case();
         else if (name == "branch_color") { branch_color_case(); auto_branch_color_case(); }

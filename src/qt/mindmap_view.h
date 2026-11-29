@@ -13,6 +13,7 @@
 #include <optional>
 
 class QGraphicsTextItem;
+class QGraphicsProxyWidget;
 class QPlainTextEdit;
 
 namespace m3::qt {
@@ -23,6 +24,8 @@ struct PreparedScene {
     QSet<QString> nodes, links;
     QPointF rootCenter;
     QString rootId;
+    QString widgetNode;
+    QRectF widgetRectangle;
 };
 class MindMapView : public QGraphicsView {
     Q_OBJECT
@@ -47,7 +50,7 @@ public:
     void cancelPendingTopicAcceptance();
     std::unique_ptr<PreparedScene> prepareScene(Presentation presentation) const;
     void install(std::unique_ptr<PreparedScene> prepared, bool resetCamera, bool preserveDraft = false);
-    void prepare(NodePresentation &node) const;
+    void prepare(NodePresentation &node, bool includeNodeWidget = true) const;
     void install(Presentation presentation, bool resetCamera);
     void renderHtmlMap(Presentation presentation, HtmlMap &map) const;
     void renderMap(Presentation presentation, QPainter &painter, const QRectF &target) const;
@@ -68,6 +71,16 @@ public:
     struct NodeLink { QString nodeId; QString url; };
     NodeLink nodeLinkAt(const QPoint &position) const;
     QString nodeImageAt(const QPoint &position) const;
+    QWidget *nodeWidget() const { return embeddedWidget.data(); }
+    void setNodeWidget(const QString &id, QWidget *widget);
+    void retireNodeWidget();
+    bool measureNodeWidget(bool appearance = false);
+    bool nodeWidgetHasFocus() const;
+    bool ownsNodeWidgetObject(const QObject *object) const;
+    bool hasNativeGesture() const;
+    void anchorNodeWidgetLayout();
+    void finishNodeWidgetUpdate();
+    void focusCanvas(Qt::FocusReason reason = Qt::OtherFocusReason);
 signals:
     void zoomChanged(qreal factor, bool fit);
     void pendingEditChanged(bool pending);
@@ -89,6 +102,9 @@ signals:
     void editRequested();
     void expansionRequested(const QString &id, bool expanded);
     void appearanceChanged();
+    void nodeWidgetInvalidated();
+    void nodeWidgetFocusChanged();
+    void nativeGestureFinished();
 protected:
     bool event(QEvent *event) override;
     bool viewportEvent(QEvent *event) override;
@@ -108,6 +124,24 @@ protected:
     void showEvent(QShowEvent *event) override;
     void changeEvent(QEvent *event) override;
 private:
+    QPointer<QWidget> embeddedWidget;
+    QPointer<QGraphicsProxyWidget> widgetProxy;
+    QString widgetNode;
+    QSize widgetSize, widgetHint, widgetRequestedSize;
+    bool measuringWidget = false;
+    bool widgetLayoutChanged = false, widgetFitActive = false;
+    bool widgetMouseGrab = false, widgetDrag = false;
+    bool pointerSelection = false;
+    QString widgetRevealNode;
+    QRect widgetRevealOcclusion;
+    bool centerWidgetReveal = false;
+    void cancelNodeWidgetCamera();
+    QString widgetAnchorNode;
+    std::optional<QPointF> widgetAnchorPosition;
+    bool isWidgetItem(const QGraphicsItem *item) const;
+    bool nodeWidgetAt(const QPoint &position) const;
+    bool routeNodeWidgetEvent(QEvent *event);
+    void detachNodeWidget();
     EditorConfig::Style style;
     QString resolvedFontFamily;
     void applyStyleFont();

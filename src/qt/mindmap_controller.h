@@ -52,6 +52,7 @@ public:
     bool redo();
     bool isRestoringHistory() const { return restoringHistory; }
     quint64 revision() const { return documentRevision; }
+    quint64 documentGeneration() const { return documentEpoch; }
     QByteArray toJson();
     QByteArray nodeJson(const QString &id);
     QString selectedText();
@@ -121,6 +122,7 @@ private:
     size_t undoLimit;
     const int initialVisibleLevels;
     quint64 documentRevision = 0;
+    quint64 documentEpoch = 0;
     bool undoWasAvailable = false, redoWasAvailable = false, restoringHistory = false;
     void notifyHistoryAvailability();
     void trimHistory();
@@ -168,7 +170,8 @@ private:
     QByteArray snapshot(const M3Mindmap *map);
     Presentation prepare(const QByteArray &json,
                          MindMapEditor::LayoutDirection requested, QSet<QString> &collapsed,
-                         bool useImageCache = true, int initialLevels = 0, HtmlMap *html = nullptr);
+                         bool useImageCache = true, int initialLevels = 0, HtmlMap *html = nullptr,
+                         bool includeNodeWidget = true);
     void install(Presentation presentation, bool resetCamera, std::unique_ptr<PreparedScene> scene = {},
                  bool preserveDraft = false);
     bool replace(Map candidate);

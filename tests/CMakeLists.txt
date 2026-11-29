@@ -72,6 +72,7 @@ if(M3_BUILD_QT)
     set_target_properties(m3_test_qt_editor PROPERTIES
         AUTOMOC ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
     set(_m3_qt_cases html html_edges markdown document tree_edits collapse graph_edits render balanced_clockwise navigation outline_navigation find multi_selection controls configuration shortcuts lifetime inline_edit host_commit read_only basic_mode history link_interaction node_drag node_click properties formatting_toolbar branch_color clipboard hyperlinks images node_shortcuts shortcut_help orphans)
+    list(APPEND _m3_qt_cases node_widget)
     if(M3_BUILD_QT_DEMO)
         find_package(Qt${QT_DEFAULT_MAJOR_VERSION} ${_m3_qt_min_version} REQUIRED COMPONENTS Network)
         target_link_libraries(m3_test_qt_editor PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Network)
