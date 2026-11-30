@@ -350,6 +350,10 @@ public:
     // Queue recreation for changed host data. Layout/theme/size changes instead retain
     // the same input, focus and scroll state. Never commits or changes document history.
     void refreshNodeWidget();
+    // Link counterpart, with the same queued lifetime and input contract. Only one
+    // kind is active: the other getter is null and its refresh is a no-op.
+    QWidget *linkWidget() const;
+    void refreshLinkWidget();
     // Move the same panel without committing drafts or changing document/view state.
     // Emits the paired signals below only on real transitions. Each direction first
     // reparents the panel to this editor; separated presentation starts hidden.
@@ -565,6 +569,7 @@ signals:
     // Installed widget, or nullptr when the previous node's widget is retired.
     // IDs/pointers are borrowed during the signal; callbacks may change selection/load.
     void nodeWidgetChanged(const QString &nodeId, QWidget *widget);
+    void linkWidgetChanged(const QString &linkId, QWidget *widget);
     // View-only scale or zoomMode() changes, including new/load reset and deferred fit.
     // fit means Width or Page; query zoomMode() to distinguish them.
     // Mode transitions emit even at the same scale; pan never emits.
@@ -615,6 +620,10 @@ protected:
     // Offscreen anchors hide the same input without restoring focus on reappearance.
     // The viewport-only bubble is absent from scene exports, JSON and history.
     virtual QWidget *createNodeWidget(const QString &nodeId);
+    // Same ownership contract as createNodeWidget. Pointer picks anchor beside the
+    // clicked stroke/label; programmatic selection uses the label or curve midpoint.
+    // Selection alone never edits the link or focuses the returned input.
+    virtual QWidget *createLinkWidget(const QString &linkId);
     // Generic node gestures after native hit testing and singular selection. Read-only
     // maps still dispatch. Controls, drags, modified/group gestures and programmatic
     // selection/navigation do not invoke these hooks. nodeClicked still observes a

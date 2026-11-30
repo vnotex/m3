@@ -41,10 +41,9 @@ namespace m3::qt {
 namespace {
 // Ordinary QWidget routing delivers input to the real child first. This boundary
 // consumes anything the child ignores, including wheel input at a scroll limit.
-class NodeWidgetBubble final : public QFrame {
+class SelectionWidgetBubble final : public QFrame {
 public:
-    explicit NodeWidgetBubble(QWidget *parent) : QFrame(parent) {
-        setObjectName(QStringLiteral("nodeWidgetBubble"));
+    explicit SelectionWidgetBubble(QWidget *parent) : QFrame(parent) {
         setFrameShape(QFrame::StyledPanel);
         setBackgroundRole(QPalette::Window);
         setAutoFillBackground(true);
@@ -989,7 +988,7 @@ void MindMapView::applyStyleFont() {
     setFont(effective);
 }
 MindMapView::~MindMapView() {
-    retireNodeWidget();
+    retireSelectionWidget();
     clearNodeControls();
     clearNoteEditPress();
     clearImageResize();
@@ -1002,7 +1001,7 @@ MindMapView::~MindMapView() {
     topicEditor.clear();
     topicLabel.clear();
 }
-bool MindMapView::ownsNodeWidgetObject(const QObject *object) const {
+bool MindMapView::ownsSelectionWidgetObject(const QObject *object) const {
     if (!widgetBubble) return false;
     for (; object; object = object->parent()) if (object == widgetBubble) return true;
     return false;
@@ -1010,24 +1009,24 @@ bool MindMapView::ownsNodeWidgetObject(const QObject *object) const {
 void MindMapView::focusCanvas(Qt::FocusReason reason) {
     setFocus(reason);
 }
-bool MindMapView::nodeWidgetHasFocus() const {
-    return ownsNodeWidgetObject(QApplication::focusWidget());
+bool MindMapView::selectionWidgetHasFocus() const {
+    return ownsSelectionWidgetObject(QApplication::focusWidget());
 }
 bool MindMapView::hasNativeGesture() const {
     return panning != Qt::NoButton || !pressedNodeId.isEmpty() || !draggedNodeId.isEmpty() ||
         !reconnectedLinkId.isEmpty() || !linkSourceId.isEmpty() || !resizedNodeId.isEmpty() ||
-        !pressedLinkNodeId.isEmpty() || noteEditPressActive;
+        !pressedLinkNodeId.isEmpty() || noteEditPressActive || linkPickPressActive;
 }
-void MindMapView::retireNodeWidget() {
+void MindMapView::retireSelectionWidget() {
     if (!widgetBubble && !embeddedWidget) return;
     const QPointer<MindMapView> guard(this);
     const QPointer<QWidget> owner = widgetBubble ? widgetBubble.data() : embeddedWidget.data();
-    const bool ownedFocus = nodeWidgetHasFocus();
+    const bool ownedFocus = selectionWidgetHasFocus();
     widgetBubble.clear();
     widgetScrollArea.clear();
     widgetHost.clear();
     embeddedWidget.clear();
-    widgetNode.clear();
+    widgetKey = {};
     widgetAnchorRectangle = {};
     widgetSize = widgetHint = widgetRequestedSize = {};
     // Clear the public binding before any QWidget callback. Deferred retirement
@@ -1039,15 +1038,17 @@ void MindMapView::retireNodeWidget() {
         if (owner) owner->setEnabled(false);
         if (owner) owner->hide();
     }
-    if (guard) emit nodeWidgetInvalidated();
+    if (guard) emit selectionWidgetInvalidated();
 }
-void MindMapView::setNodeWidget(const QString &id, QWidget *widget) {
+void MindMapView::setSelectionWidget(const SelectionWidgetKey &key, QWidget *widget) {
     Q_ASSERT(widget && !widget->parentWidget() && !widget->graphicsProxyWidget() && !widget->isVisible());
     Q_ASSERT(!embeddedWidget && !widgetBubble);
     const QPointer<MindMapView> guard(this);
     embeddedWidget = widget;
-    widgetNode = id;
-    const QPointer<QFrame> owner = new NodeWidgetBubble(viewport());
+    widgetKey = key;
+    const QPointer<QFrame> owner = new SelectionWidgetBubble(viewport());
+    owner->setObjectName(key.kind == SelectionWidgetKind::Node
+        ? QStringLiteral("nodeWidgetBubble") : QStringLiteral("linkWidgetBubble"));
     widgetBubble = owner;
     owner->hide();
     auto *layout = new QVBoxLayout(owner);
@@ -1056,7 +1057,8 @@ void MindMapView::setNodeWidget(const QString &id, QWidget *widget) {
     layout->setSizeConstraint(QLayout::SetNoConstraint);
     auto *scroll = new QScrollArea(owner);
     widgetScrollArea = scroll;
-    scroll->setObjectName(QStringLiteral("nodeWidgetScrollArea"));
+    scroll->setObjectName(key.kind == SelectionWidgetKind::Node
+        ? QStringLiteral("nodeWidgetScrollArea") : QStringLiteral("linkWidgetScrollArea"));
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setBackgroundRole(QPalette::Window);
     scroll->viewport()->setBackgroundRole(QPalette::Window);
@@ -1076,16 +1078,16 @@ void MindMapView::setNodeWidget(const QString &id, QWidget *widget) {
     contentLayout->setSizeConstraint(QLayout::SetNoConstraint);
     scroll->setWidget(container);
     connect(widget, &QObject::destroyed, this, [this, owner] {
-        if (owner && widgetBubble == owner) retireNodeWidget();
+        if (owner && widgetBubble == owner) retireSelectionWidget();
     });
     contentLayout->addWidget(widget);
     if (!guard || embeddedWidget != widget || widgetBubble != owner) return;
     widget->show();
     if (!guard || embeddedWidget != widget || widgetBubble != owner) return;
-    updateNodeWidgetAnchor(scene());
-    measureNodeWidget(true);
+    updateSelectionWidgetAnchor(scene());
+    measureSelectionWidget(true);
 }
-bool MindMapView::measureNodeWidget(bool appearance) {
+bool MindMapView::measureSelectionWidget(bool appearance) {
     if (!embeddedWidget || !widgetBubble || !widgetHost || measuringWidget) return false;
     const QPointer<MindMapView> guard(this);
     const QPointer<QWidget> widget = embeddedWidget;
@@ -1137,22 +1139,38 @@ bool MindMapView::measureNodeWidget(bool appearance) {
     if (!valid()) return false;
     widgetHost->layout()->setGeometry(widgetHost->rect());
     if (!valid()) return false;
-    positionNodeWidget();
+    positionSelectionWidget();
     return changed;
 }
-void MindMapView::updateNodeWidgetAnchor(const QGraphicsScene *target) {
+void MindMapView::updateSelectionWidgetAnchor(const QGraphicsScene *target) {
     widgetAnchorRectangle = {};
     if (!embeddedWidget) return;
+    if (widgetKey.kind == SelectionWidgetKind::Link && pickedLinkId == widgetKey.id &&
+        pickedLinkSceneGeneration == sceneGeneration && !pickedLinkAnchor.isEmpty()) {
+        widgetAnchorRectangle = pickedLinkAnchor;
+        return;
+    }
     // Only adoption/scene installation scans items. Camera input maps this cached
     // rectangle in O(1), independent of the document size.
     for (auto *item : target->items()) {
-        if (const auto *node = dynamic_cast<NodeItem *>(item); node && node->id == widgetNode) {
-            widgetAnchorRectangle = node->sceneBoundingRect();
-            break;
+        if (!item->isVisible()) continue;
+        if (widgetKey.kind == SelectionWidgetKind::Node) {
+            if (const auto *node = dynamic_cast<NodeItem *>(item); node && node->id == widgetKey.id) {
+                widgetAnchorRectangle = node->sceneBoundingRect();
+                return;
+            }
+        } else if (const auto *link = dynamic_cast<LinkItem *>(item); link && link->id == widgetKey.id) {
+            if (link->label->isVisible() && !link->label->sceneBoundingRect().isEmpty())
+                widgetAnchorRectangle = link->label->sceneBoundingRect();
+            else {
+                const QPointF midpoint = link->mapToScene(link->curve.pointAtPercent(0.5));
+                widgetAnchorRectangle = QRectF(midpoint - QPointF(1, 1), QSizeF(2, 2));
+            }
+            return;
         }
     }
 }
-void MindMapView::positionNodeWidget() {
+void MindMapView::positionSelectionWidget() {
     if (!widgetBubble || !widgetSize.isValid() || positioningWidget || installingScene) return;
     const QPointer<MindMapView> guard(this);
     const QPointer<QFrame> owner = widgetBubble;
@@ -1163,7 +1181,7 @@ void MindMapView::positionNodeWidget() {
     if (widgetAnchorRectangle.isEmpty() || available.isEmpty() || !anchor.intersects(available)) {
         // Clear owned focus before hiding, so a later passive show cannot restore
         // a hidden child's focus. Never disturb an unrelated input's focus.
-        if (nodeWidgetHasFocus()) focusCanvas();
+        if (selectionWidgetHasFocus()) focusCanvas();
         if (owner) owner->hide();
         return;
     }
@@ -1188,7 +1206,7 @@ void MindMapView::positionNodeWidget() {
     }
     if (target.isEmpty()) {
         // If no natural-size placement fits, prefer the largest clear region and
-        // let the host scroll. Only overlap the node when no clear region exists.
+        // let the host scroll. Only overlap the anchor when no clear region exists.
         const QRect regions[] = {
             available.intersected(QRect(available.left(), anchor.bottom() + gap + 1, available.width(),
                                        qMax(0, available.bottom() - anchor.bottom() - gap))),
@@ -1411,6 +1429,7 @@ bool MindMapView::finishTopicEdit(bool commit, bool restoreFocus, bool keepEditi
 void MindMapView::setReadOnly(bool value) {
     if (readOnly == value) return;
     ++gestureGeneration;
+    linkPickPressActive = false;
     readOnly = value;
     setAcceptDrops(!value && !basicMode);
     clearLinkEndpointHandles();
@@ -1428,6 +1447,7 @@ void MindMapView::setReadOnly(bool value) {
 void MindMapView::setBasicMode(bool value) {
     if (basicMode == value) return;
     ++gestureGeneration;
+    linkPickPressActive = false;
     basicMode = value;
     setAcceptDrops(!readOnly && !basicMode);
     clearLinkCreation();
@@ -1440,6 +1460,7 @@ void MindMapView::setSourceOutlineMode(bool value) {
     if (sourceOutlineMode == value) return;
     sourceOutlineMode = value;
     ++gestureGeneration;
+    linkPickPressActive = false;
     clearLinkReconnect();
     clearLinkEndpointHandles();
     clearLinkCreation();
@@ -1469,6 +1490,7 @@ bool MindMapView::event(QEvent *event) {
     const auto resumeWidget = qScopeGuard([gestureGuard, endingGesture] {
         if (endingGesture && gestureGuard && !gestureGuard->hasNativeGesture()) emit gestureGuard->nativeGestureFinished();
     });
+    if (endingGesture) linkPickPressActive = false;
     if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) pointerPosition.reset();
     handleNodeClickEvent(event);
     if (handleLinkReconnectEvent(event) || handleLinkCreationEvent(event) || handleImageResizeEvent(event) ||
@@ -1482,6 +1504,7 @@ bool MindMapView::viewportEvent(QEvent *event) {
     const auto resumeWidget = qScopeGuard([gestureGuard, endingGesture] {
         if (endingGesture && gestureGuard && !gestureGuard->hasNativeGesture()) emit gestureGuard->nativeGestureFinished();
     });
+    if (endingGesture) linkPickPressActive = false;
     switch (event->type()) {
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
@@ -1943,7 +1966,7 @@ void MindMapView::scrollContentsBy(int dx, int dy) {
     clearImageResize();
     QGraphicsView::scrollContentsBy(dx, dy);
     updateTopicEditorGeometry();
-    positionNodeWidget();
+    positionSelectionWidget();
 }
 void MindMapView::prepare(NodePresentation &node) const {
     QFont textFont = font();
@@ -2039,10 +2062,14 @@ void MindMapView::install(std::unique_ptr<PreparedScene> prepared, bool resetCam
     auto parents = std::move(prepared->parents);
     const QPointF rootCenter = prepared->rootCenter;
     const QPointer<MindMapView> widgetGuard(this);
+    ++sceneGeneration;
+    pickedLinkId.clear();
+    pickedLinkAnchor = {};
+    linkPickPressActive = false;
     // The controller has already taken PreparedScene's membership sets. Inspect
     // the incoming scene once, retaining both the live widget and its new anchor.
-    updateNodeWidgetAnchor(replacement.get());
-    if (resetCamera || (!widgetNode.isEmpty() && widgetAnchorRectangle.isEmpty())) retireNodeWidget();
+    updateSelectionWidgetAnchor(replacement.get());
+    if (resetCamera || (widgetKey.kind != SelectionWidgetKind::None && widgetAnchorRectangle.isEmpty())) retireSelectionWidget();
     if (!widgetGuard) return;
     installingScene = true;
     const auto finishInstall = qScopeGuard([widgetGuard] { if (widgetGuard) widgetGuard->installingScene = false; });
@@ -2100,7 +2127,7 @@ void MindMapView::install(std::unique_ptr<PreparedScene> prepared, bool resetCam
     updateTopicEditorGeometry();
     schedulePendingCamera();
     installingScene = false;
-    positionNodeWidget();
+    positionSelectionWidget();
     if (!widgetGuard) return;
     if (pointerPosition && viewport()->rect().contains(*pointerPosition)) {
         // The replacement scene needs its own hover owner even if the pointer has not moved.
@@ -2139,9 +2166,14 @@ void MindMapView::renderMap(Presentation presentation, QPainter &painter, const 
 }
 void MindMapView::showError(const QString &message) {
     const QPointer<MindMapView> widgetGuard(this);
-    retireNodeWidget();
+    retireSelectionWidget();
     if (!widgetGuard) return;
     ++gestureGeneration;
+    ++sceneGeneration;
+    pickedLinkId.clear();
+    pickedLinkAnchor = {};
+    linkPickPressActive = false;
+    selectedWidgetKey = {};
     selectedNodes.clear();
     suppressNodeDoubleClick = false;
     suppressReconnectMenu = false;
@@ -2181,9 +2213,15 @@ void MindMapView::setSelection(const QStringList &nodes, const QString &link) {
     const QString selectedLink = link;
     selectedNodes = selectedLink.isEmpty() ? QSet<QString>(nodes.cbegin(), nodes.cend()) : QSet<QString>();
     const QString selectedNode = selectedNodes.size() == 1 ? *selectedNodes.cbegin() : QString();
-    if (!widgetNode.isEmpty() && widgetNode != selectedNode) {
+    selectedWidgetKey = !selectedLink.isEmpty() ? SelectionWidgetKey{SelectionWidgetKind::Link, selectedLink}
+        : !selectedNode.isEmpty() ? SelectionWidgetKey{SelectionWidgetKind::Node, selectedNode} : SelectionWidgetKey{};
+    if (selectedWidgetKey.kind != SelectionWidgetKind::Link || pickedLinkId != selectedWidgetKey.id) {
+        pickedLinkId.clear();
+        pickedLinkAnchor = {};
+    }
+    if (widgetKey.kind != SelectionWidgetKind::None && widgetKey != selectedWidgetKey) {
         const QPointer<MindMapView> guard(this);
-        retireNodeWidget();
+        retireSelectionWidget();
         if (!guard) return;
     }
     clearLinkEndpointHandles();
@@ -2248,7 +2286,7 @@ std::optional<QPoint> MindMapView::nodePopupPosition(const QString &id) const {
 void MindMapView::ensureNodeVisible(const QString &id, const QRect &occlusion) {
     if (id.isEmpty() || !isVisible()) return;
     const QPointer<MindMapView> guard(this);
-    const auto reposition = qScopeGuard([guard] { if (guard) guard->positionNodeWidget(); });
+    const auto reposition = qScopeGuard([guard] { if (guard) guard->positionSelectionWidget(); });
     for (auto *item : scene()->items()) {
         if (auto *node = dynamic_cast<NodeItem *>(item); node && node->id == id) {
             const QRectF nodeBounds = node->sceneBoundingRect();
@@ -2347,7 +2385,7 @@ void MindMapView::centerNode(const QString &id) {
             pendingCenter.reset();
             preserveCenter(node->sceneBoundingRect().center());
             updateTopicEditorGeometry();
-            positionNodeWidget();
+            positionSelectionWidget();
             return;
         }
     }
@@ -2387,7 +2425,7 @@ void MindMapView::fit(ZoomMode mode) {
         fitInView(bounds, Qt::KeepAspectRatio);
     }
     updateTopicEditorGeometry();
-    positionNodeWidget();
+    positionSelectionWidget();
     if (previousMode != mode || !qFuzzyCompare(previous, transform().m11()))
         emit zoomChanged(transform().m11(), true);
 }
@@ -2403,7 +2441,7 @@ void MindMapView::zoom(qreal factor) {
     scale(target / current, target / current);
     preserveCenter(center);
     updateTopicEditorGeometry();
-    positionNodeWidget();
+    positionSelectionWidget();
     const bool wasFit = isZoomFit();
     currentZoomMode = ZoomMode::Custom;
     if (wasFit || !qFuzzyCompare(current, transform().m11())) emit zoomChanged(transform().m11(), false);
@@ -2431,7 +2469,7 @@ void MindMapView::resetZoom() {
     const qreal previous = transform().m11();
     resetTransform(); preserveCenter(center);
     updateTopicEditorGeometry();
-    positionNodeWidget();
+    positionSelectionWidget();
     const bool wasFit = isZoomFit();
     currentZoomMode = ZoomMode::Custom;
     if (wasFit || !qFuzzyCompare(previous, transform().m11())) emit zoomChanged(transform().m11(), false);
@@ -2519,6 +2557,8 @@ bool MindMapView::pick(QMouseEvent *event, bool activate) {
     Target target = Target::Empty;
     QString id;
     bool expanded = false, topicHit = false;
+    const quint64 pickedScene = sceneGeneration;
+    const QPointF pickedPosition = mapToScene(event->pos());
     {
         auto *item = targetAt(event->pos());
         if (auto *node = dynamic_cast<NodeItem *>(item)) {
@@ -2558,9 +2598,25 @@ bool MindMapView::pick(QMouseEvent *event, bool activate) {
         }
         break;
     case Target::Link:
+        // Selection callbacks are synchronous. Record a nonempty click anchor first,
+        // but never reuse coordinates belonging to a replaced scene.
+        if (pickedScene == sceneGeneration) {
+            pickedLinkId = id;
+            pickedLinkSceneGeneration = pickedScene;
+            pickedLinkAnchor = QRectF(pickedPosition - QPointF(1, 1), QSizeF(2, 2));
+        }
+        linkPickPressActive = !activate;
         emit linkPicked(id);
         if (!guard || generation != gestureGeneration) return false;
-        if (activate && selectedNodes.size() <= 1) emit editRequested();
+        // An already-selected link need not emit selectionChanged. Its next pick
+        // must still move (or reveal) the retained bubble beside the actual click.
+        if (pickedScene == sceneGeneration && widgetKey.kind == SelectionWidgetKind::Link &&
+            widgetKey.id == id && selectedWidgetKey == widgetKey) {
+            widgetAnchorRectangle = pickedLinkAnchor;
+            positionSelectionWidget();
+            if (!guard || generation != gestureGeneration) return false;
+        }
+        if (activate && selectedWidgetKey.kind == SelectionWidgetKind::Link && selectedWidgetKey.id == id) emit editRequested();
         break;
     case Target::Expansion:
         if (selectedNodes.size() <= 1) emit expansionRequested(id, expanded);
@@ -3117,7 +3173,7 @@ void MindMapView::wheelEvent(QWheelEvent *event) {
         const QPointF after = mapToScene(position);
         preserveCenter(sceneCenter(*this, viewport()->size()) + before - after);
         updateTopicEditorGeometry();
-        positionNodeWidget();
+        positionSelectionWidget();
         event->accept();
     } else if (event->modifiers().testFlag(Qt::ShiftModifier) &&
                event->angleDelta().x() == 0 && event->pixelDelta().x() == 0) {
@@ -3156,7 +3212,7 @@ void MindMapView::preserveCenter(const QPointF &center) {
     const int horizontalOffset = qRound(offset.x()) * (isRightToLeft() ? -1 : 1);
     horizontalScrollBar()->setValue(horizontalScrollBar()->value() + horizontalOffset);
     verticalScrollBar()->setValue(verticalScrollBar()->value() + qRound(offset.y()));
-    positionNodeWidget();
+    positionSelectionWidget();
 }
 void MindMapView::schedulePendingCamera() {
     if ((!pendingFit && !pendingCenter) || cameraScheduled || !isVisible()) return;
@@ -3181,12 +3237,12 @@ void MindMapView::resizeEvent(QResizeEvent *event) {
     if (pendingFit || pendingCenter) schedulePendingCamera();
     else if (event->oldSize().isValid()) preserveCenter(center);
     updateTopicEditorGeometry();
-    positionNodeWidget();
+    positionSelectionWidget();
 }
 void MindMapView::showEvent(QShowEvent *event) {
     QGraphicsView::showEvent(event);
     schedulePendingCamera();
-    positionNodeWidget();
+    positionSelectionWidget();
 }
 void MindMapView::changeEvent(QEvent *event) {
     QGraphicsView::changeEvent(event);

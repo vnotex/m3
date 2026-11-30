@@ -980,13 +980,13 @@ public:
     bool widgetUpdateScheduled = false, widgetRefreshRequested = false;
     bool widgetWaitingForGesture = false;
     quint64 widgetGeneration = 0, widgetAttemptDocument = 0;
-    QString widgetAttemptNode, publishedWidgetNode;
+    SelectionWidgetKey widgetAttempt, publishedWidgetKey;
     QPointer<QWidget> publishedWidget;
     QHash<QAction *, QList<QKeySequence>> canvasBindings;
     bool canvasBindingsSuspended = false;
     void updateCanvasBindings() {
         if (shuttingDown) return;
-        const bool suspended = topicEditing || view->nodeWidgetHasFocus();
+        const bool suspended = topicEditing || view->selectionWidgetHasFocus();
         if (canvasBindingsSuspended == suspended) { updateNodeActivation(); return; }
         canvasBindingsSuspended = suspended;
         const QPointer<MindMapEditor> guard(host);
@@ -997,96 +997,109 @@ public:
         }
         updateNodeActivation();
     }
-    void scheduleNodeWidget() {
+    SelectionWidgetKey selectedWidgetKey() const {
+        const QString link = controller->selectedLinkId();
+        if (!link.isEmpty()) return {SelectionWidgetKind::Link, link};
+        const QString node = controller->selectedNodeId();
+        return node.isEmpty() ? SelectionWidgetKey{} : SelectionWidgetKey{SelectionWidgetKind::Node, node};
+    }
+    void publishWidget(const SelectionWidgetKey &key, QWidget *widget) {
+        if (key.kind == SelectionWidgetKind::Node) emit host->nodeWidgetChanged(key.id, widget);
+        else if (key.kind == SelectionWidgetKind::Link) emit host->linkWidgetChanged(key.id, widget);
+    }
+    void scheduleSelectionWidget() {
         if (shuttingDown || widgetUpdateScheduled) return;
         widgetUpdateScheduled = true;
-        QTimer::singleShot(0, this, [this] { updateNodeWidget(); });
+        QTimer::singleShot(0, this, [this] { updateSelectionWidget(); });
     }
-    void requestNodeWidgetRefresh() {
+    void requestSelectionWidgetRefresh(SelectionWidgetKind kind) {
+        if (shuttingDown || selectedWidgetKey().kind != kind) return;
         ++widgetGeneration;
         widgetRefreshRequested = true;
         // Invalidate immediately, even while a child event is still unwinding.
         const QPointer<MindMapEditor> guard(host);
-        view->retireNodeWidget();
-        if (guard) scheduleNodeWidget();
+        view->retireSelectionWidget();
+        if (guard) scheduleSelectionWidget();
     }
-    void updateNodeWidget() {
+    void updateSelectionWidget() {
         widgetUpdateScheduled = false;
         if (shuttingDown) return;
         const QPointer<MindMapEditor> guard(host);
-        // A node press must reach its release before a new child can receive input.
+        // A canvas press must reach its release before a new child can receive input.
         // The release schedules us again; no polling or nested event loop is used.
         if (view->hasNativeGesture()) { widgetWaitingForGesture = true; return; }
         widgetWaitingForGesture = false;
-        if (!publishedWidgetNode.isEmpty() && (!view->nodeWidget() || publishedWidget != view->nodeWidget())) {
-            const QString retired = std::move(publishedWidgetNode);
-            publishedWidgetNode.clear();
+        if (publishedWidgetKey.kind != SelectionWidgetKind::None &&
+            (!view->selectionWidget() || publishedWidget != view->selectionWidget())) {
+            const SelectionWidgetKey retired = std::move(publishedWidgetKey);
+            publishedWidgetKey = {};
             publishedWidget.clear();
-            emit host->nodeWidgetChanged(retired, nullptr);
+            publishWidget(retired, nullptr);
             if (!guard) return;
         }
-        const QString node = controller->selectedNodeId();
+        const SelectionWidgetKey key = selectedWidgetKey();
         const quint64 document = controller->documentGeneration();
         const quint64 generation = widgetGeneration;
-        const bool recreate = widgetRefreshRequested || node != widgetAttemptNode || document != widgetAttemptDocument;
+        const bool recreate = widgetRefreshRequested || key != widgetAttempt || document != widgetAttemptDocument;
         widgetRefreshRequested = false;
         if (recreate) {
-            view->retireNodeWidget();
+            view->retireSelectionWidget();
             if (!guard) return;
-            if (!publishedWidgetNode.isEmpty()) {
-                const QString retired = std::move(publishedWidgetNode);
-                publishedWidgetNode.clear();
+            if (publishedWidgetKey.kind != SelectionWidgetKind::None) {
+                const SelectionWidgetKey retired = std::move(publishedWidgetKey);
+                publishedWidgetKey = {};
                 publishedWidget.clear();
-                emit host->nodeWidgetChanged(retired, nullptr);
+                publishWidget(retired, nullptr);
                 if (!guard) return;
             }
-            if (generation != widgetGeneration || document != controller->documentGeneration() || node != controller->selectedNodeId()) {
-                scheduleNodeWidget();
+            if (generation != widgetGeneration || document != controller->documentGeneration() || key != selectedWidgetKey()) {
+                scheduleSelectionWidget();
                 return;
             }
-            widgetAttemptNode = node;
+            widgetAttempt = key;
             widgetAttemptDocument = document;
-            if (!node.isEmpty()) {
+            if (key.kind != SelectionWidgetKind::None) {
                 const quint64 revision = controller->revision();
-                const QPointer<QWidget> candidate = host->createNodeWidget(node);
+                const QPointer<QWidget> candidate = key.kind == SelectionWidgetKind::Node
+                    ? host->createNodeWidget(key.id) : host->createLinkWidget(key.id);
                 // A returned foreign/shared input is never ours to destroy.
                 const bool adoptable = candidate && !candidate->parentWidget() && !candidate->graphicsProxyWidget();
                 if (!guard || generation != widgetGeneration || document != controller->documentGeneration() ||
-                    revision != controller->revision() || node != controller->selectedNodeId()) {
+                    revision != controller->revision() || key != selectedWidgetKey()) {
                     if (adoptable) { candidate->deleteLater(); candidate->hide(); }
                     if (guard) {
-                        widgetAttemptNode.clear();
-                        scheduleNodeWidget();
+                        widgetAttempt = {};
+                        scheduleSelectionWidget();
                     }
                     return;
                 }
                 if (candidate && (!adoptable || candidate->isVisible())) {
-                    qWarning("createNodeWidget must return a new hidden parentless, unembedded QWidget");
+                    qWarning("%s must return a new hidden parentless, unembedded QWidget",
+                             key.kind == SelectionWidgetKind::Node ? "createNodeWidget" : "createLinkWidget");
                     if (adoptable) { candidate->deleteLater(); candidate->hide(); }
                     if (!guard) return;
                 } else if (candidate) {
-                    view->setNodeWidget(node, candidate);
+                    view->setSelectionWidget(key, candidate);
                     if (!guard) return;
-                    if (generation != widgetGeneration || document != controller->documentGeneration() ||
-                        node != controller->selectedNodeId()) {
-                        widgetAttemptNode.clear();
-                        view->retireNodeWidget();
-                        if (guard) scheduleNodeWidget();
+                    if (generation != widgetGeneration || document != controller->documentGeneration() || key != selectedWidgetKey()) {
+                        widgetAttempt = {};
+                        view->retireSelectionWidget();
+                        if (guard) scheduleSelectionWidget();
                         return;
                     }
                 }
             }
         }
-        view->measureNodeWidget();
+        view->measureSelectionWidget();
         if (!guard) return;
-        if (generation != widgetGeneration || document != controller->documentGeneration() || node != controller->selectedNodeId()) {
-            scheduleNodeWidget();
+        if (generation != widgetGeneration || document != controller->documentGeneration() || key != selectedWidgetKey()) {
+            scheduleSelectionWidget();
             return;
         }
-        if (auto *widget = view->nodeWidget(); widget && publishedWidget != widget) {
-            publishedWidgetNode = node;
+        if (auto *widget = view->selectionWidget(); widget && publishedWidget != widget) {
+            publishedWidgetKey = key;
             publishedWidget = widget;
-            emit host->nodeWidgetChanged(node, widget);
+            publishWidget(key, widget);
         }
     }
     QLabel *error;
@@ -1120,8 +1133,8 @@ public:
     NodeColorPalette *textPalette = nullptr, *fillPalette = nullptr;
     std::optional<QString> selectedInputText() const {
         QWidget *focus = QApplication::focusWidget();
-        if (view->nodeWidgetHasFocus()) focus = view->nodeWidget()->focusWidget();
-        if (focus && (host->isAncestorOf(focus) || view->ownsNodeWidgetObject(focus) || (properties && properties->isAncestorOf(focus)))) {
+        if (view->selectionWidgetHasFocus()) focus = view->selectionWidget()->focusWidget();
+        if (focus && (host->isAncestorOf(focus) || view->ownsSelectionWidgetObject(focus) || (properties && properties->isAncestorOf(focus)))) {
             for (auto *input = focus; input && input != host && input != properties; input = input->parentWidget()) {
                 if (const auto *line = qobject_cast<QLineEdit *>(input)) return line->selectedText();
                 if (const auto *plain = qobject_cast<QPlainTextEdit *>(input))
@@ -1133,11 +1146,11 @@ public:
         return std::nullopt;
     }
     bool canEditNode() const {
-        return host->isEnabled() && !view->nodeWidgetHasFocus() && !controller->isReadOnly() && !controller->selectedNodeId().isEmpty();
+        return host->isEnabled() && !view->selectionWidgetHasFocus() && !controller->isReadOnly() && !controller->selectedNodeId().isEmpty();
     }
     bool canActivateNode() const {
         return canvasViewport && host->isEnabled() && host->isVisible() && view->isEnabled() && view->isVisible() &&
-            canvasViewport->isEnabled() && canvasViewport->isVisible() && !topicEditing && !view->nodeWidgetHasFocus() &&
+            canvasViewport->isEnabled() && canvasViewport->isVisible() && !topicEditing && !view->selectionWidgetHasFocus() &&
             !controller->selectedNodeId().isEmpty();
     }
     void updateNodeActivation() {
@@ -1354,11 +1367,11 @@ public:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (shuttingDown) return false;
         if (event->type() == QEvent::Shortcut && canvasBindings.contains(qobject_cast<QAction *>(watched)) &&
-            view->nodeWidgetHasFocus()) return true;
-        if (view->ownsNodeWidgetObject(watched) &&
+            view->selectionWidgetHasFocus()) return true;
+        if (view->ownsSelectionWidgetObject(watched) &&
             (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Resize ||
              event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange ||
-             event->type() == QEvent::ContentsRectChange)) scheduleNodeWidget();
+             event->type() == QEvent::ContentsRectChange)) scheduleSelectionWidget();
         const QPointer<MindMapEditor> guard(host);
         if ((watched == host || watched == view || watched == canvasViewport) &&
             (event->type() == QEvent::Show || event->type() == QEvent::Hide ||
@@ -1475,7 +1488,7 @@ public:
         view->addAction(result);
         QObject::connect(result, &QAction::triggered, host, [this, result, command = std::move(command)] {
             const QPointer<MindMapEditor> guard(host);
-            if (view->nodeWidgetHasFocus()) return;
+            if (view->selectionWidgetHasFocus()) return;
             if (!result->isEnabled()) { syncFormatting(); return; }
             if (result == activateNodeAction) {
                 QWidget *focus = QApplication::focusWidget();
@@ -2013,7 +2026,7 @@ public:
         });
         QObject::connect(controller, &MindMapController::documentChanged, editor, [this, editor] {
             const QPointer<MindMapEditor> guard(editor);
-            scheduleNodeWidget();
+            scheduleSelectionWidget();
             updateActions();
             if (guard) emit editor->documentChanged();
         });
@@ -2024,7 +2037,7 @@ public:
         QObject::connect(controller, &MindMapController::selectionChanged, editor, [this, editor](const QString &node, const QString &link) {
             const QPointer<MindMapEditor> guard(editor);
             ++widgetGeneration;
-            scheduleNodeWidget();
+            scheduleSelectionWidget();
             invalidateFormatting();
             if (!guard) return;
             updateActions();
@@ -2090,23 +2103,22 @@ public:
             [model = controller](const QString &id, bool expanded) { model->setExpanded(id, expanded); });
         QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] {
             const QPointer<MindMapEditor> guard(host);
-            view->measureNodeWidget(true);
+            view->measureSelectionWidget(true);
             if (!guard) return;
             controller->refreshAppearance();
         });
         QObject::connect(view, &MindMapView::appearanceChanged, editor, [this] { syncFormatting(); });
-        QObject::connect(view, &MindMapView::nodeWidgetInvalidated, this, [this] {
+        QObject::connect(view, &MindMapView::selectionWidgetInvalidated, this, [this] {
             if (shuttingDown) return;
             ++widgetGeneration;
-            // A node may be reselected before this queued turn observes the
-            // intervening link/group/empty selection. Its retired widget is not
-            // a cached null factory result; the same node must be tried again.
-            widgetAttemptNode.clear();
-            scheduleNodeWidget();
+            // Reselection may coalesce into one queued turn. A retired live input
+            // is not a cached null result, even for the same typed ID.
+            widgetAttempt = {};
+            scheduleSelectionWidget();
         });
         QObject::connect(qApp, &QApplication::focusChanged, this, [this] { updateCanvasBindings(); });
         QObject::connect(view, &MindMapView::nativeGestureFinished, this, [this] {
-            if (widgetWaitingForGesture) scheduleNodeWidget();
+            if (widgetWaitingForGesture) scheduleSelectionWidget();
         });
         QObject::connect(view, &MindMapView::editRequested, editSelection, &QAction::trigger);
         QObject::connect(view, &MindMapView::linkEndpointChangeRequested, controller, &MindMapController::reconnectLink);
@@ -2119,7 +2131,7 @@ public:
         qApp->installEventFilter(this);
         controller->newDocument(QStringLiteral("Central topic"));
         updateActions();
-        scheduleNodeWidget();
+        scheduleSelectionWidget();
     }
 };
 MindMapEditor::MindMapEditor(QWidget *parent) : MindMapEditor(EditorConfig{}, parent) {}
@@ -2132,7 +2144,7 @@ MindMapEditor::MindMapEditor(const EditorConfig &config, QWidget *parent)
 MindMapEditor::~MindMapEditor() {
     d->shuttingDown = true;
     qApp->removeEventFilter(d.get());
-    d->view->retireNodeWidget();
+    d->view->retireSelectionWidget();
     d->invalidateFormatting();
     // The host may have borrowed visual parenting; panel callbacks still use our model/view.
     delete d->properties.data();
@@ -2143,10 +2155,17 @@ QAction *MindMapEditor::commandAction(const QString &name) const {
     return name.isEmpty() ? nullptr : findChild<QAction *>(name, Qt::FindDirectChildrenOnly);
 }
 QWidget *MindMapEditor::nodeWidget() const {
-    return !d->shuttingDown && d->widgetAttemptDocument == d->controller->documentGeneration() &&
-        d->widgetAttemptNode == d->controller->selectedNodeId() ? d->view->nodeWidget() : nullptr;
+    return !d->shuttingDown && d->widgetAttempt.kind == SelectionWidgetKind::Node &&
+        d->widgetAttemptDocument == d->controller->documentGeneration() &&
+        d->widgetAttempt == d->selectedWidgetKey() ? d->view->selectionWidget() : nullptr;
 }
-void MindMapEditor::refreshNodeWidget() { if (!d->shuttingDown) d->requestNodeWidgetRefresh(); }
+QWidget *MindMapEditor::linkWidget() const {
+    return !d->shuttingDown && d->widgetAttempt.kind == SelectionWidgetKind::Link &&
+        d->widgetAttemptDocument == d->controller->documentGeneration() &&
+        d->widgetAttempt == d->selectedWidgetKey() ? d->view->selectionWidget() : nullptr;
+}
+void MindMapEditor::refreshNodeWidget() { d->requestSelectionWidgetRefresh(SelectionWidgetKind::Node); }
+void MindMapEditor::refreshLinkWidget() { d->requestSelectionWidgetRefresh(SelectionWidgetKind::Link); }
 QWidget *MindMapEditor::nodePropertiesPanel() const {
     if (!d->config.separateNodePropertiesPanel || !d->properties) return nullptr;
     d->properties->ensureNoteEditor();
@@ -2167,7 +2186,7 @@ void MindMapEditor::setSeparateNodePropertiesPanel(bool separate) {
         d->config.separateNodePropertiesPanel = target;
         if (d->properties) d->properties->setSeparated(target);
         if (!guard) return;
-        d->toggleProperties->setShortcuts(target || d->topicEditing || d->view->nodeWidgetHasFocus()
+        d->toggleProperties->setShortcuts(target || d->topicEditing || d->view->selectionWidgetHasFocus()
             ? QList<QKeySequence>{} : d->config.shortcuts.toggleProperties);
         if (!guard) return;
         QStringList keys;
@@ -2234,6 +2253,7 @@ void MindMapEditor::insertFromMimeData(const QString &nodeId, const QMimeData *s
 }
 QPlainTextEdit *MindMapEditor::createNoteEditor(QWidget *parent) { return new QPlainTextEdit(parent); }
 QWidget *MindMapEditor::createNodeWidget(const QString &) { return nullptr; }
+QWidget *MindMapEditor::createLinkWidget(const QString &) { return nullptr; }
 void MindMapEditor::onNodeClicked(const QString &) {}
 void MindMapEditor::onNodeDoubleClicked(const QString &nodeId) {
     if (d->canActivateNode() && !isReadOnly() && d->controller->selectedNodeId() == nodeId)

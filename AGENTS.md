@@ -219,33 +219,47 @@ This is semantic node copying, not resource acquisition: URL/image records remai
 the destination resource-base policy. Hosts still own asset files and nonnative MIME insertion.
 Coverage: `m3_qt_clipboard` plus VNote's `nodeClipboardRoundTrip` integration case.
 
-### Selected-node widgets
+### Selected-node and selected-link widgets
 
-Override `MindMapEditor::createNodeWidget(nodeId)` to return a new hidden parentless
-QWidget, or nullptr (the default, allocating no bubble). Do not return a shared,
-parented or graphics-proxy widget. Native ownership begins on adoption; `nodeWidget()`
-and `nodeWidgetChanged` lend pointers, so retain them only through QPointer. Creation
-is coalesced on queued GUI turns outside construction, model preparation, painting
-and native pointer gestures. Factory/signal reentrancy invalidates stale results.
+Override `MindMapEditor::createNodeWidget(nodeId)` or `createLinkWidget(linkId)` to
+return a new hidden parentless QWidget, or nullptr (both defaults allocate no bubble).
+Do not return a shared, parented or graphics-proxy widget. Native ownership begins
+on adoption; the matching `nodeWidget()` / `linkWidget()` and Changed signal lend
+pointers, so retain them only through QPointer. Creation is coalesced on queued GUI
+turns outside construction, model preparation, painting and native pointer gestures.
+Factory/signal reentrancy invalidates stale results.
 
-Exactly one visible selected node may own a widget. Links, groups, empty/hidden/deleted
-nodes retire it; successful New/Open replaces it even when IDs are reused. Failed
-loads retain it. `refreshNodeWidget()` explicitly recreates host data; ordinary
-layout/theme/font and size-hint changes remeasure the same input without reparenting,
-hiding or refocusing it. Keep the document-generation factory cache; invalidate a
-live widget's factory attempt on retirement even if reselection coalesces into one
-queued turn. Ordinary null results remain cached.
+Exactly one singular visible selected node or link may own the shared bubble.
+Use a typed None/Node/Link + ID key: node and link ID strings may collide. Getters
+and publication/retirement signals must preserve that kind. Refreshing the inactive
+kind is a no-op. Groups, empty selections and hidden/deleted targets retire it;
+successful New/Open replaces it even when IDs are reused. Failed loads retain it.
+`refreshNodeWidget()` / `refreshLinkWidget()` explicitly recreate active host data;
+ordinary layout/theme/font and size-hint changes remeasure the same input without
+reparenting, hiding or refocusing it. Keep the document-generation factory cache;
+invalidate a live widget's attempt on retirement even if reselection coalesces into
+one queued turn. Ordinary null results remain cached.
 
-The widget lives in a normal themed QFrame (`nodeWidgetBubble`) under the graphics
-viewport, never in the scene or node content. Position below, then above or beside
-the cached selected-node scene rectangle, with a small gap and viewport clamping.
-Keep the node unobscured when possible; constrain oversized content through the
-zero-minimum scroll host (`nodeWidgetScrollArea`) while preserving the factory's
+The widget lives in one normal themed QFrame under the graphics viewport, never
+in the scene or node content. Node chrome keeps `nodeWidgetBubble` and
+`nodeWidgetScrollArea`; link chrome uses `linkWidgetBubble` and `linkWidgetScrollArea`.
+Position below, then above or beside the cached scene anchor, with a small gap and
+viewport clamping. Keep the anchor unobscured when possible; constrain oversized
+content through the zero-minimum scroll host while preserving the factory's
 minimum inside it. Observe real QWidget layout/resize/style events, including
 updateGeometry and height-for-width; do not poll. Pan/zoom positioning maps the
 cached anchor in O(1); scene replacement refreshes it. UI size is independent of
 graph zoom. No widget reservation, layout change, scene-bounds change or deferred
 fit/reveal/centering belongs to this feature.
+
+Link picks record a nonempty small scene rectangle, link ID and scene generation
+before emitting synchronous linkPicked. Update an already-selected link's bubble
+from the pick itself because selectionChanged need not fire. Scene replacement
+invalidates the click cache and uses a visible label rectangle or nonempty small
+rectangle around the rendered curve midpoint, never the link's whole bounds.
+A clicked visible endpoint must show its bubble even when the midpoint is offscreen.
+Selecting a link never focuses its widget; ordinary link double-click editing and
+node hooks remain unchanged.
 
 An offscreen anchor temporarily hides its retained widget and releases owned focus;
 passive reappearance must not restore focus or move the camera. Explicit consumer
@@ -267,7 +281,7 @@ Give these native chrome surfaces the Window background role explicitly rather
 than inheriting the graphics viewport's Base role.
 Do not recolor arbitrary factory descendants: factories with explicit control
 palettes also own any viewport palette synchronization across stylesheet boundaries.
-Coverage: `m3_qt_node_widget`, including real viewport painting and child input.
+Coverage: `m3_qt_node_widget` and `m3_qt_link_widget`, including real viewport painting and child input.
 
 ### Node-properties placement
 

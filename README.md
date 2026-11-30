@@ -76,20 +76,26 @@ target_link_libraries(my_app PRIVATE m3::qt_editor)
 
 [`m3::qt::MindMapEditor`](include/m3/qt/editor.h) is a `QWidget` that owns its model. Hosts provide a `QApplication`, use the GUI thread, and retain control of file handling and URL activation. Selection, layout direction, zoom and pan are view state, not persisted JSON. Core-only package discovery does not require Qt.
 
-Subclasses may override `createNodeWidget(nodeId)` to return a new hidden parentless
-`QWidget` for the single visible selected node; the default returns null. The editor
-owns it in a themed interactive bubble anchored outside the node. The bubble stays
-at normal UI pixel size during zoom, follows pan, and flips/clamps to the viewport;
-oversized content remains accessible through scrolling. It never changes graph
-geometry or camera placement. Creation is queued and never takes keyboard focus.
-`nodeWidget()` lends the current input; `nodeWidgetChanged(nodeId, widget)` reports
-installation or retirement (null). Use `QPointer` across callbacks. Selection changes,
-successful New/Open and `refreshNodeWidget()` retire/recreate it; failed loads retain it.
+Subclasses may override `createNodeWidget(nodeId)` or `createLinkWidget(linkId)` to
+return a new hidden parentless `QWidget` for the single visible selected node or
+link; both defaults return null. The editor owns at most one themed interactive
+bubble. Nodes anchor outside their bounds; links anchor beside the clicked stroke
+or label, falling back to their label or curve midpoint for programmatic selection.
+The bubble stays at normal UI pixel size during zoom, follows pan, and flips/clamps
+to the viewport; oversized content remains accessible through scrolling. It never
+changes graph geometry or camera placement. Creation is queued and never takes focus.
+`nodeWidget()` / `linkWidget()` lend the current input of that kind; the matching
+`nodeWidgetChanged(nodeId, widget)` / `linkWidgetChanged(linkId, widget)` signal
+reports installation or retirement (null). Use `QPointer` across callbacks. Node and
+link IDs may share a string without sharing a widget. Selection changes, successful
+New/Open and the active kind's `refreshNodeWidget()` / `refreshLinkWidget()` retire
+and recreate it; failed loads retain it. Refreshing the inactive kind does nothing.
 Relayout, zoom, theme and size-hint changes keep the same input and scroll state.
 An offscreen anchor hides its bubble; panning back shows it without taking focus.
 Widget mouse/keyboard/wheel/drop input stays local, including editable children of
 read-only maps. The viewport bubble is absent from JSON, history, clipboard and
-HTML/painter exports; hosts explicitly refresh only when their own node data changes.
+HTML/painter exports; hosts explicitly refresh only when their own context data changes.
+Ordinary link double-click editing and node gesture hooks remain unchanged.
 
 The node-properties divider is a flat one-pixel line matching its control borders.
 Properties styles use the Qt application palette's `Mid` role for borders/dividers

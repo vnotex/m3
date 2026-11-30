@@ -17377,12 +17377,20 @@ public:
     bool initialized = true;
     int factoryCalls = 0;
     std::function<QWidget *(const QString &)> factory;
+    int linkFactoryCalls = 0;
+    std::function<QWidget *(const QString &)> linkFactory;
 protected:
     QWidget *createNodeWidget(const QString &id) override {
         CHECK(initialized);
         ++factoryCalls;
         const auto callback = factory;
         return callback ? callback(id) : new NodeWidgetPanel;
+    }
+    QWidget *createLinkWidget(const QString &id) override {
+        CHECK(initialized);
+        ++linkFactoryCalls;
+        const auto callback = linkFactory;
+        return callback ? callback(id) : nullptr;
     }
 };
 static QFrame *nodeWidgetBubble(Editor &editor) {
@@ -18086,6 +18094,388 @@ static void node_widget_case() {
     CHECK(!owned && !ownedBubble && widgetDestructions == 1 && bubbleDestructions == 1);
 }
 
+static QFrame *linkWidgetBubble(Editor &editor) {
+    for (auto *widget = editor.linkWidget(); widget; widget = widget->parentWidget()) {
+        if (widget->objectName() == QStringLiteral("linkWidgetBubble")) {
+            auto *bubble = qobject_cast<QFrame *>(widget);
+            CHECK(bubble && bubble->parentWidget() == graphics(editor).viewport());
+            return bubble;
+        }
+    }
+    throw std::runtime_error("Missing link widget bubble");
+}
+static QPainterPath selectedLinkCurve(Editor &editor) {
+    CHECK(!editor.selectedLinkId().isEmpty());
+    const auto selected = graphics(editor).scene()->selectedItems();
+    CHECK(selected.size() == 1);
+    HtmlPaintDevice device;
+    QPainter painter(&device);
+    selected.front()->paint(&painter, nullptr, nullptr);
+    CHECK(painter.end() && !device.engine.strokes.empty());
+    return selected.front()->mapToScene(device.engine.strokes.front().path);
+}
+static void link_widget_case() {
+    RawLabelConfig config;
+    config.autoRandomBranchColor = false;
+    config.confirmSubtreeDeletion = false;
+    config.initialVisibleLevels = 0;
+    const QByteArray document = R"({"schemaVersion":1,"rootId":"r","nodes":[
+        {"id":"r","topic":"Root","children":["same","b"]},
+        {"id":"same","topic":"Alpha","children":["child"]},
+        {"id":"child","topic":"Child"},{"id":"b","topic":"Beta"}],
+        "crossLinks":[{"id":"same","source":"same","target":"b","topic":"Reference","directed":true},
+        {"id":"parallel","source":"same","target":"b","topic":"Parallel","directed":true},
+        {"id":"self","source":"same","target":"same","topic":"Self","directed":true},
+        {"id":"hidden","source":"child","target":"b","topic":"Descendant","directed":true}]})";
+    NodeWidgetEditor editor(config);
+    editor.linkFactory = [](const QString &) { return new NodeWidgetPanel; };
+    CHECK(editor.factoryCalls == 0 && editor.linkFactoryCalls == 0 && !editor.nodeWidget() && !editor.linkWidget());
+    CHECK(editor.loadJson(document));
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Right));
+    showEditor(editor);
+    editor.fitToContents(); pump();
+    auto &view = graphics(editor);
+    QStringList publications;
+    QObject::connect(&editor, &Editor::nodeWidgetChanged, &editor, [&](const QString &id, QWidget *widget) {
+        CHECK(!widget || (editor.nodeWidget() == widget && !editor.linkWidget()));
+        publications.append(QStringLiteral("node:") + id + (widget ? QStringLiteral(":set") : QStringLiteral(":clear")));
+    });
+    QObject::connect(&editor, &Editor::linkWidgetChanged, &editor, [&](const QString &id, QWidget *widget) {
+        CHECK(!widget || (editor.linkWidget() == widget && !editor.nodeWidget()));
+        publications.append(QStringLiteral("link:") + id + (widget ? QStringLiteral(":set") : QStringLiteral(":clear")));
+    });
+    CHECK(editor.selectNode(QStringLiteral("same"))); pump();
+    QPointer<QWidget> retired = editor.nodeWidget();
+    publications.clear();
+    const int nodeCalls = editor.factoryCalls;
+    editor.refreshLinkWidget(); pump();
+    CHECK(editor.nodeWidget() == retired && editor.factoryCalls == nodeCalls && publications.isEmpty());
+    CHECK(editor.selectLink(QStringLiteral("same")) && !editor.nodeWidget() && !editor.linkWidget());
+    pump();
+    CHECK(!retired && editor.linkWidget() && !editor.nodeWidget());
+    CHECK(publications == (QStringList{QStringLiteral("node:same:clear"), QStringLiteral("link:same:set")}));
+    auto *panel = dynamic_cast<NodeWidgetPanel *>(editor.linkWidget());
+    CHECK(panel && !panel->graphicsProxyWidget());
+    QPointer<QWidget> retained = panel;
+    QPointer<QFrame> bubble = linkWidgetBubble(editor);
+    CHECK(bubble->isVisible() && !bubble->isWindow() && view.hasFocus() && !panel->line->hasFocus());
+    CHECK(!editor.findChild<QFrame *>(QStringLiteral("nodeWidgetBubble")));
+    const QByteArray baseline = editor.toJson();
+    const bool undoAvailable = editor.canUndo();
+    QSignalSpy changed(&editor, &Editor::documentChanged);
+    const int calls = editor.linkFactoryCalls;
+    editor.refreshNodeWidget(); pump();
+    CHECK(editor.linkWidget() == retained && editor.linkFactoryCalls == calls);
+    const auto originalScene = view.scene();
+    const auto bounds = originalScene->sceneRect();
+    const auto camera = view.viewportTransform();
+    panel->hint += QSize(20, 20); panel->updateGeometry(); pump();
+    CHECK(editor.linkWidget() == retained && view.scene() == originalScene && view.scene()->sceneRect() == bounds);
+    CHECK(view.viewportTransform() == camera && panel->size() == panel->hint);
+    const QSize fixedSize = bubble->size();
+    editor.zoom(0.9);
+    CHECK(bubble->size() == fixedSize && editor.linkWidget() == retained);
+    editor.fitToContents(); pump();
+    const int parents = panel->parentChanges;
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Balanced)); pump();
+    CHECK(editor.linkWidget() == retained && linkWidgetBubble(editor) == bubble && panel->parentChanges == parents);
+    editor.fitToContents(); pump();
+
+    // Read-only policy does not take over genuine QWidget input or canvas shortcuts.
+    for (const bool readOnly : {false, true}) {
+        editor.setReadOnly(readOnly);
+        CHECK(view.acceptDrops() == !readOnly && view.viewport()->acceptDrops() == !readOnly);
+        QTest::mouseClick(editor.windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                          panel->line->mapTo(editor.window(), panel->line->rect().center()));
+        CHECK(panel->line->hasFocus());
+        CHECK(editor.commandAction(QStringLiteral("deleteSelection"))->shortcuts().isEmpty());
+        panel->line->clear(); QTest::keyClicks(panel->line, "local link input");
+        panel->line->selectAll();
+        CHECK(editor.selectedText() == QStringLiteral("local link input"));
+        QTest::keyClick(editor.windowHandle(), Qt::Key_C, Qt::ControlModifier);
+        CHECK(QApplication::clipboard()->text() == QStringLiteral("local link input"));
+        QTest::keyClick(editor.windowHandle(), Qt::Key_Delete);
+        CHECK(panel->line->text().isEmpty());
+        for (const auto *command : {"deleteSelection", "editSelection", "clearSelection", "selectRoot", "undo", "paste"})
+            editor.commandAction(QString::fromLatin1(command))->trigger();
+        CHECK(editor.selectedLinkId() == QStringLiteral("same") && editor.toJson() == baseline);
+        const QPoint center = panel->line->rect().center();
+        QMimeData mime; mime.setText(QStringLiteral("Dropped link input"));
+        QDragEnterEvent enter(center, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(panel->line, &enter);
+        CHECK(enter.isAccepted());
+        QDropEvent drop(QPointF(center), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(panel->line, &drop);
+        CHECK(drop.isAccepted() && panel->line->text() == QStringLiteral("Dropped link input"));
+        int contexts = 0;
+        panel->line->setContextMenuPolicy(Qt::CustomContextMenu);
+        const auto contextConnection = QObject::connect(panel->line, &QWidget::customContextMenuRequested,
+                                                       &editor, [&](const QPoint &) { ++contexts; });
+        QContextMenuEvent context(QContextMenuEvent::Mouse, center, panel->line->mapToGlobal(center));
+        QCoreApplication::sendEvent(panel->line, &context);
+        CHECK(contexts == 1);
+        QObject::disconnect(contextConnection);
+    }
+    int rowClicks = 0, rowDoubles = 0, rowActivations = 0;
+    QObject::connect(panel->list, &QListWidget::itemClicked, &editor, [&] { ++rowClicks; });
+    QObject::connect(panel->list, &QListWidget::itemDoubleClicked, &editor, [&] { ++rowDoubles; });
+    QObject::connect(panel->list, &QListWidget::itemActivated, &editor, [&] { ++rowActivations; });
+    const QPoint row = panel->list->viewport()->mapTo(editor.window(), panel->list->visualItemRect(panel->list->item(0)).center());
+    QTest::mouseClick(editor.windowHandle(), Qt::LeftButton, Qt::NoModifier, row);
+    QTest::mouseDClick(editor.windowHandle(), Qt::LeftButton, Qt::NoModifier, row);
+    QTest::mouseRelease(editor.windowHandle(), Qt::LeftButton, Qt::NoModifier, row);
+    QTest::keyClick(editor.windowHandle(), Qt::Key_Down);
+    CHECK(panel->list->currentRow() == 1);
+    QTest::keyClick(editor.windowHandle(), Qt::Key_Return);
+    QTest::keyClick(editor.windowHandle(), Qt::Key_Escape);
+    CHECK(rowClicks >= 1 && rowDoubles == 1 && rowActivations >= 1);
+    CHECK(editor.selectedLinkId() == QStringLiteral("same") && editor.clicks.isEmpty() && editor.doubles.isEmpty());
+    const auto inputCamera = view.viewportTransform();
+    nodeWidgetWheel(panel->list->viewport(), -120, Qt::NoModifier);
+    CHECK(panel->list->verticalScrollBar()->value() > 0);
+    panel->list->scrollToBottom();
+    nodeWidgetWheel(panel->list->viewport(), -120, Qt::NoModifier);
+    nodeWidgetWheel(panel->list->viewport(), -120, Qt::ControlModifier);
+    nodeWidgetWheel(bubble, -120, Qt::ControlModifier);
+    CHECK(view.viewportTransform() == inputCamera);
+    panel->line->setFocus(); panel->line->setCursorPosition(3);
+    const int scroll = panel->list->verticalScrollBar()->value();
+    QPalette factoryPalette = panel->palette();
+    factoryPalette.setColor(QPalette::Text, QColor(183, 124, 67)); panel->setPalette(factoryPalette);
+    QPalette theme = editor.palette();
+    theme.setColor(QPalette::Window, QColor(31, 35, 41));
+    theme.setColor(QPalette::Base, QColor(43, 47, 53));
+    theme.setColor(QPalette::Text, QColor(225, 229, 235));
+    theme.setColor(QPalette::WindowText, QColor(225, 229, 235));
+    editor.setPalette(theme); pump();
+    auto style = config.style; style.fontPointSize = 13; editor.setStyle(style); pump();
+    CHECK(editor.linkWidget() == retained && panel->line->hasFocus() && panel->line->cursorPosition() == 3);
+    CHECK(panel->list->verticalScrollBar()->value() == scroll && panel->parentChanges == parents);
+    auto *scrollHost = bubble->findChild<QScrollArea *>(QStringLiteral("linkWidgetScrollArea"));
+    CHECK(scrollHost && scrollHost->minimumSize() == QSize(0, 0));
+    for (auto *surface : {static_cast<QWidget *>(bubble.data()), static_cast<QWidget *>(scrollHost),
+                          scrollHost->viewport(), scrollHost->widget()}) {
+        CHECK(surface->backgroundRole() == QPalette::Window);
+        CHECK(surface->palette().color(QPalette::Window) == theme.color(QPalette::Window));
+    }
+    CHECK(panel->palette().color(QPalette::Text) == factoryPalette.color(QPalette::Text));
+    const QPixmap pixels = view.viewport()->grab();
+    const QImage image = pixels.toImage();
+    const auto pixelAt = [&](QWidget *widget, QPoint local) {
+        const QPoint point = widget->mapTo(view.viewport(), local);
+        CHECK(view.viewport()->rect().contains(point));
+        return image.pixelColor(int(point.x() * pixels.devicePixelRatio()), int(point.y() * pixels.devicePixelRatio()));
+    };
+    CHECK(pixelAt(bubble, QPoint(4, 4)) == theme.color(QPalette::Window));
+    CHECK(pixelAt(panel->paintMarker, QPoint(panel->paintMarker->width() / 4, 8)) == NodeWidgetPaintMarker::firstColor());
+
+    RawLabelEditor plain(config);
+    CHECK(plain.loadJson(baseline));
+    plain.setPalette(theme); plain.setStyle(style);
+    CHECK(plain.setLayoutDirection(editor.layoutDirection()));
+    showEditor(plain);
+    CHECK(plain.selectLink(QStringLiteral("same"))); pump();
+    CHECK(!plain.nodeWidget() && !plain.linkWidget() && !plain.findChild<QFrame *>(QStringLiteral("linkWidgetBubble")));
+    plain.refreshLinkWidget(); pump(); CHECK(!plain.linkWidget());
+    CHECK(editor.toHtml() == plain.toHtml());
+    QImage withWidget(600, 450, QImage::Format_ARGB32_Premultiplied), withoutWidget(withWidget.size(), withWidget.format());
+    withWidget.fill(Qt::transparent); withoutWidget.fill(Qt::transparent);
+    { QPainter painter(&withWidget); CHECK(editor.renderMap(painter, QRectF(0, 0, 600, 450))); }
+    { QPainter painter(&withoutWidget); CHECK(plain.renderMap(painter, QRectF(0, 0, 600, 450))); }
+    CHECK(withWidget == withoutWidget && editor.toJson() == baseline && changed.isEmpty() && editor.canUndo() == undoAvailable);
+    plain.hide(); editor.activateWindow(); view.setFocus();
+
+    // Label and real painted-stroke clicks, including parallel curves and self-loops.
+    for (const QString &id : {QStringLiteral("same"), QStringLiteral("parallel"), QStringLiteral("self")}) {
+        CHECK(editor.selectLink(id)); pump(); editor.fitToContents(); pump();
+        const QPainterPath curve = selectedLinkCurve(editor);
+        auto *owner = view.scene()->selectedItems().front();
+        editor.clearSelection(); pump();
+        QPoint stroke;
+        bool found = false;
+        for (int i = 10; i < 90; ++i) {
+            const QPoint point = view.mapFromScene(curve.pointAtPercent(i / 100.0));
+            if (view.viewport()->rect().contains(point) && belongsTo(view.itemAt(point), owner)) {
+                bool label = dynamic_cast<QGraphicsTextItem *>(view.itemAt(point));
+                if (!label) { stroke = point; found = true; break; }
+            }
+        }
+        CHECK(found);
+        const auto clickCamera = view.viewportTransform();
+        QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::NoModifier, stroke);
+        pump(); CHECK(editor.selectedLinkId() == id && !editor.linkWidget());
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, stroke);
+        pump();
+        CHECK(editor.linkWidget() && linkWidgetBubble(editor)->isVisible());
+        CHECK(view.viewportTransform() == clickCamera && view.hasFocus());
+        CHECK(!linkWidgetBubble(editor)->geometry().contains(stroke));
+    }
+    CHECK(editor.selectNode(QStringLiteral("same"))); pump();
+    const QPoint reference = labelPoint(editor, QStringLiteral("Reference"));
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, reference); pump();
+    CHECK(editor.selectedLinkId() == QStringLiteral("same") && editor.linkWidget());
+    retained = editor.linkWidget();
+    editor.setReadOnly(false);
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, reference);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::NoModifier, reference); pump();
+    CHECK(activeTopicInput(editor) && topicInput(editor).toPlainText() == QStringLiteral("Reference"));
+    CHECK(editor.linkWidget() == retained && editor.discardActiveEdit());
+    CHECK(editor.nodeWidget() == nullptr && editor.clicks.isEmpty() && editor.doubles.isEmpty());
+
+    // Refresh publishes retirement under the old typed ID, even inside a child callback.
+    panel = dynamic_cast<NodeWidgetPanel *>(editor.linkWidget()); CHECK(panel);
+    publications.clear();
+    const int refreshCalls = editor.linkFactoryCalls;
+    QObject::connect(panel->button, &QPushButton::clicked, &editor, [&] {
+        editor.refreshLinkWidget(); editor.refreshLinkWidget();
+        CHECK(!editor.linkWidget() && retained && !retained->isEnabled() && !retained->isVisible());
+        CHECK(editor.linkFactoryCalls == refreshCalls);
+    });
+    panel->button->click(); pump();
+    CHECK(!retained && editor.linkWidget() && editor.linkFactoryCalls == refreshCalls + 1);
+    CHECK(publications == (QStringList{QStringLiteral("link:same:clear"), QStringLiteral("link:same:set")}));
+    retained = editor.linkWidget();
+    CHECK(editor.selectNode(QStringLiteral("same")) && !editor.linkWidget());
+    CHECK(editor.selectLink(QStringLiteral("same")) && !editor.linkWidget()); pump();
+    CHECK(!retained && editor.linkWidget());
+    retained = editor.linkWidget();
+    CHECK(!editor.loadJson(QByteArray("invalid"))); pump(); CHECK(editor.linkWidget() == retained);
+    CHECK(editor.loadJson(baseline) && !editor.linkWidget()); pump(); CHECK(!retained && editor.nodeWidget());
+    CHECK(editor.selectLink(QStringLiteral("hidden"))); pump(); retained = editor.linkWidget();
+    CHECK(editor.setExpanded(QStringLiteral("same"), false)); pump(); CHECK(!retained && !editor.linkWidget());
+    CHECK(editor.setExpanded(QStringLiteral("same"), true));
+    CHECK(editor.selectLink(QStringLiteral("same"))); pump(); retained = editor.linkWidget();
+    CHECK(editor.removeLink(QStringLiteral("same"))); pump(); CHECK(!retained && !editor.linkWidget());
+    CHECK(editor.selectLink(QStringLiteral("parallel"))); pump(); retained = editor.linkWidget();
+    CHECK(editor.newDocument(QStringLiteral("Replacement")) && !editor.linkWidget()); pump(); CHECK(!retained);
+
+    NodeWidgetEditor nullEditor(config);
+    CHECK(nullEditor.loadJson(document)); CHECK(nullEditor.selectLink(QStringLiteral("same"))); showEditor(nullEditor);
+    CHECK(nullEditor.linkFactoryCalls == 1 && !nullEditor.linkWidget());
+    CHECK(nullEditor.setLayoutDirection(Editor::LayoutDirection::Outline)); nullEditor.zoom(0.9); pump();
+    CHECK(nullEditor.linkFactoryCalls == 1);
+    nullEditor.refreshNodeWidget(); pump(); CHECK(nullEditor.linkFactoryCalls == 1);
+    nullEditor.refreshLinkWidget(); nullEditor.refreshLinkWidget(); pump(); CHECK(nullEditor.linkFactoryCalls == 2);
+
+    // The factory and publication may replace the document, typed selection, or owner.
+    for (int action = 0; action < 4; ++action) {
+        NodeWidgetEditor reentrant(config);
+        CHECK(reentrant.loadJson(document)); CHECK(reentrant.selectLink(QStringLiteral("same")));
+        QPointer<QWidget> stale;
+        bool first = true;
+        reentrant.linkFactory = [&](const QString &) -> QWidget * {
+            auto *widget = new NodeWidgetPanel;
+            if (first) {
+                first = false; stale = widget;
+                if (action == 0) CHECK(reentrant.selectNode(QStringLiteral("same")));
+                else if (action == 1) CHECK(reentrant.newDocument(QStringLiteral("New")));
+                else if (action == 2) CHECK(reentrant.loadJson(document));
+                else CHECK(reentrant.removeLink(QStringLiteral("same")));
+            }
+            return widget;
+        };
+        showEditor(reentrant); pump();
+        CHECK(!stale && !reentrant.linkWidget());
+    }
+    NodeWidgetEditor publication(config);
+    CHECK(publication.loadJson(document)); CHECK(publication.selectLink(QStringLiteral("same")));
+    publication.linkFactory = [](const QString &) { return new NodeWidgetPanel; };
+    QObject::connect(&publication, &Editor::linkWidgetChanged, &publication, [&](const QString &, QWidget *widget) {
+        if (widget) CHECK(publication.selectNode(QStringLiteral("same")));
+    });
+    showEditor(publication); pump();
+    CHECK(!publication.linkWidget() && publication.nodeWidget());
+    for (bool inFactory : {true, false}) {
+        QPointer<NodeWidgetEditor> dying = new NodeWidgetEditor(config);
+        CHECK(dying->loadJson(document)); CHECK(dying->selectLink(QStringLiteral("same")));
+        dying->linkFactory = [dying, inFactory](const QString &) -> QWidget * {
+            auto *widget = new NodeWidgetPanel;
+            if (inFactory) delete dying.data();
+            return widget;
+        };
+        if (!inFactory) QObject::connect(dying, &Editor::linkWidgetChanged, dying, [dying](const QString &, QWidget *widget) {
+            if (widget) delete dying.data();
+        });
+        pump(); CHECK(!dying);
+    }
+
+    // A near-end click must show an unlabeled long link even when its midpoint is
+    // offscreen. Repeated picks move the existing bubble without selectionChanged.
+    Json children = Json::array(), nodes = Json::array();
+    for (int i = 0; i < 70; ++i) {
+        const std::string id = "n" + std::to_string(i);
+        children.push_back(id); nodes.push_back(Json{{"id", id}, {"topic", "Row " + std::to_string(i)}});
+    }
+    nodes.push_back(Json{{"id", "r"}, {"topic", "Tall root"}, {"children", children}});
+    NodeWidgetEditor tall(config);
+    tall.linkFactory = [](const QString &) { return new NodeWidgetPanel; };
+    CHECK(tall.loadJson(encoded(Json{{"schemaVersion", 1}, {"rootId", "r"}, {"nodes", nodes},
+        {"crossLinks", Json::array({Json{{"id", "long"}, {"source", "n0"}, {"target", "n69"}, {"topic", ""}, {"directed", true}}})}})));
+    CHECK(tall.setLayoutDirection(Editor::LayoutDirection::Outline)); tall.setReadOnly(true); showEditor(tall);
+    CHECK(tall.selectLink(QStringLiteral("long"))); pump();
+    auto &tallView = graphics(tall);
+    const QPainterPath longCurve = selectedLinkCurve(tall);
+    QPointer<QWidget> longWidget = tall.linkWidget(); CHECK(longWidget);
+    QPointer<QFrame> longBubble = linkWidgetBubble(tall);
+    const QPointF middle = longCurve.pointAtPercent(0.5);
+    tallView.setSceneRect(tallView.sceneRect().adjusted(-2000, -2000, 2000, 2000));
+    tallView.centerOn(middle); pump(); CHECK(longBubble->isVisible());
+    auto *longPanel = dynamic_cast<NodeWidgetPanel *>(longWidget.data()); CHECK(longPanel);
+    longPanel->line->setFocus(); CHECK(longPanel->line->hasFocus());
+    const QPointF nearEnd = longCurve.pointAtPercent(0.1);
+    tallView.centerOn(nearEnd); pump();
+    CHECK(!tallView.viewport()->rect().contains(tallView.mapFromScene(middle)));
+    CHECK(!longBubble->isVisible() && !longPanel->line->hasFocus() && tall.linkWidget() == longWidget);
+    QSignalSpy selectionChanges(&tall, &Editor::selectionChanged);
+    const int longCalls = tall.linkFactoryCalls;
+    for (qreal percent : {qreal(0.1), qreal(0.09)}) {
+        const QPoint stroke = tallView.mapFromScene(longCurve.pointAtPercent(percent));
+        CHECK(tallView.viewport()->rect().contains(stroke));
+        CHECK(belongsTo(tallView.itemAt(stroke), tallView.scene()->selectedItems().front()));
+        const QTransform beforeClick = tallView.viewportTransform();
+        QTest::mouseClick(tallView.viewport(), Qt::LeftButton, Qt::NoModifier, stroke); pump();
+        CHECK(longBubble->isVisible() && tall.linkWidget() == longWidget && tall.linkFactoryCalls == longCalls);
+        CHECK(selectionChanges.isEmpty() && tallView.viewportTransform() == beforeClick && !longPanel->line->hasFocus());
+        CHECK(qAbs(longBubble->geometry().center().x() - stroke.x()) <= 2);
+        CHECK(longBubble->geometry().top() > stroke.y() && longBubble->geometry().top() - stroke.y() < 12);
+    }
+    // A scene refresh must discard the old click and return to the offscreen midpoint.
+    auto tallStyle = config.style; tallStyle.fontPointSize = 13; tall.setStyle(tallStyle); pump();
+    CHECK(tall.linkWidget() == longWidget && !longBubble->isVisible() && tall.linkFactoryCalls == longCalls);
+    const QPainterPath refreshedCurve = selectedLinkCurve(tall);
+    // Scene installation replaces the earlier expanded view rectangle. Re-establish
+    // scroll room: otherwise this narrow map clamps the requested 25-pixel pan.
+    tallView.setSceneRect(tallView.sceneRect().adjusted(-2000, -2000, 2000, 2000));
+    tallView.centerOn(refreshedCurve.pointAtPercent(0.5)); pump();
+    CHECK(longBubble->isVisible() && !longPanel->line->hasFocus());
+    const QSize longSize = longBubble->size();
+    const QPoint beforePan = longBubble->pos();
+    const QPoint anchorBeforePan = tallView.mapFromScene(refreshedCurve.pointAtPercent(0.5));
+    const int scrollBeforePan = tallView.horizontalScrollBar()->value();
+    CHECK(scrollBeforePan + 25 <= tallView.horizontalScrollBar()->maximum());
+    CHECK(longBubble->geometry().left() > 25 && longBubble->geometry().right() < tallView.viewport()->rect().right());
+    tallView.horizontalScrollBar()->setValue(tallView.horizontalScrollBar()->value() + 25);
+    const QPoint anchorAfterPan = tallView.mapFromScene(refreshedCurve.pointAtPercent(0.5));
+    CHECK(tallView.horizontalScrollBar()->value() == scrollBeforePan + 25);
+    CHECK(anchorAfterPan - anchorBeforePan == QPoint(-25, 0));
+    CHECK(longBubble->pos() - beforePan == anchorAfterPan - anchorBeforePan && longBubble->size() == longSize);
+
+    // Viewport clamping is independent of tracking: retain the fixed-size bubble,
+    // keep the near-edge anchor visible, and do not move the camera to make room.
+    const QPoint edgePosition(2, 80);
+    const QPointF offset = tallView.viewportTransform().inverted().map(QPointF(edgePosition)) -
+                          tallView.viewportTransform().inverted().map(QPointF(tallView.viewport()->rect().center()));
+    tallView.centerOn(refreshedCurve.pointAtPercent(0.5) - offset);
+    const QTransform edgeCamera = tallView.viewportTransform();
+    const QPoint edgeAnchor = tallView.mapFromScene(refreshedCurve.pointAtPercent(0.5));
+    CHECK((edgeAnchor - edgePosition).manhattanLength() <= 2);
+    CHECK(longBubble->isVisible() && tallView.viewport()->rect().contains(edgeAnchor));
+    CHECK(longBubble->x() == 0 && tallView.viewport()->rect().contains(longBubble->geometry()));
+    CHECK(!longBubble->geometry().contains(edgeAnchor) && longBubble->size() == longSize);
+    pump();
+    CHECK(tallView.viewportTransform() == edgeCamera && tall.linkWidget() == longWidget && tall.linkFactoryCalls == longCalls);
+}
+
 int main(int argc, char **argv) {
     try {
         if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", QByteArray("offscreen"));
@@ -18116,6 +18506,7 @@ int main(int argc, char **argv) {
         else if (name == "node_drag") node_drag_case();
         else if (name == "node_click") node_click_case();
         else if (name == "node_widget") node_widget_case();
+        else if (name == "link_widget") link_widget_case();
         else if (name == "properties") properties_case();
         else if (name == "formatting_toolbar") formatting_toolbar_case();
         else if (name == "branch_color") { branch_color_case(); auto_branch_color_case(); }

@@ -19,6 +19,14 @@ class QPlainTextEdit;
 
 namespace m3::qt {
 struct HtmlMap;
+// Private typed identity: node and cross-link IDs occupy separate namespaces.
+enum class SelectionWidgetKind { None, Node, Link };
+struct SelectionWidgetKey {
+    SelectionWidgetKind kind = SelectionWidgetKind::None;
+    QString id;
+    bool operator==(const SelectionWidgetKey &other) const { return kind == other.kind && id == other.id; }
+    bool operator!=(const SelectionWidgetKey &other) const { return !(*this == other); }
+};
 struct PreparedScene {
     std::unique_ptr<QGraphicsScene> scene;
     QHash<QString, QString> parents;
@@ -70,12 +78,12 @@ public:
     struct NodeLink { QString nodeId; QString url; };
     NodeLink nodeLinkAt(const QPoint &position) const;
     QString nodeImageAt(const QPoint &position) const;
-    QWidget *nodeWidget() const { return embeddedWidget.data(); }
-    void setNodeWidget(const QString &id, QWidget *widget);
-    void retireNodeWidget();
-    bool measureNodeWidget(bool appearance = false);
-    bool nodeWidgetHasFocus() const;
-    bool ownsNodeWidgetObject(const QObject *object) const;
+    QWidget *selectionWidget() const { return embeddedWidget.data(); }
+    void setSelectionWidget(const SelectionWidgetKey &key, QWidget *widget);
+    void retireSelectionWidget();
+    bool measureSelectionWidget(bool appearance = false);
+    bool selectionWidgetHasFocus() const;
+    bool ownsSelectionWidgetObject(const QObject *object) const;
     bool hasNativeGesture() const;
     void focusCanvas(Qt::FocusReason reason = Qt::OtherFocusReason);
 signals:
@@ -99,7 +107,7 @@ signals:
     void editRequested();
     void expansionRequested(const QString &id, bool expanded);
     void appearanceChanged();
-    void nodeWidgetInvalidated();
+    void selectionWidgetInvalidated();
     void nativeGestureFinished();
 protected:
     bool event(QEvent *event) override;
@@ -124,12 +132,16 @@ private:
     QPointer<QFrame> widgetBubble;
     QPointer<QScrollArea> widgetScrollArea;
     QPointer<QWidget> widgetHost;
-    QString widgetNode;
+    SelectionWidgetKey widgetKey, selectedWidgetKey;
+    QString pickedLinkId;
+    QRectF pickedLinkAnchor;
+    quint64 sceneGeneration = 0, pickedLinkSceneGeneration = 0;
+    bool linkPickPressActive = false;
     QRectF widgetAnchorRectangle;
     QSize widgetSize, widgetHint, widgetRequestedSize;
     bool measuringWidget = false, positioningWidget = false, installingScene = false;
-    void updateNodeWidgetAnchor(const QGraphicsScene *target);
-    void positionNodeWidget();
+    void updateSelectionWidgetAnchor(const QGraphicsScene *target);
+    void positionSelectionWidget();
     EditorConfig::Style style;
     QString resolvedFontFamily;
     void applyStyleFont();
