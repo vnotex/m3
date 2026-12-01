@@ -63,6 +63,7 @@ public:
     void renderMap(Presentation presentation, QPainter &painter, const QRectF &target) const;
     void showError(const QString &message);
     void setSelection(const QStringList &nodes, const QString &link);
+    void setIncidentLinkHighlighting(const IncidentLinkHighlighting &policy);
     std::optional<QPoint> nodePopupPosition(const QString &id) const;
     void ensureNodeVisible(const QString &id, const QRect &occlusion = {});
     void ensureLinkVisible(const QString &id);
@@ -150,6 +151,8 @@ private:
     bool basicMode = false, sourceOutlineMode = false, sourceEditBusy = false;
     Qt::MouseButton panning = Qt::NoButton;
     QSet<QString> selectedNodes;
+    // Keep invalid colors unresolved so replacement items use their current palette.
+    IncidentLinkHighlighting incidentLinkHighlighting;
     bool suppressNodeDoubleClick = false;
     // Control clicks may synchronously move/rebuild nodes beneath the second press.
     std::optional<QPoint> nonBodyClickPosition;

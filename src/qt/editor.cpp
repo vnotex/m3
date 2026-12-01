@@ -2214,6 +2214,9 @@ void MindMapEditor::setStyle(const EditorConfig::Style &style) {
     d->config.style = style;
     d->view->setStyle(style);
 }
+void MindMapEditor::setIncidentLinkHighlighting(const IncidentLinkHighlighting &policy) {
+    d->view->setIncidentLinkHighlighting(policy);
+}
 void MindMapEditor::setSectionNumbering(bool enabled, const QString &pattern) {
     if (isSourceEditBusy()) return;
     d->config.autoSectionNumbering = enabled;

@@ -726,16 +726,20 @@ private:
 class LinkItem final : public QGraphicsItem {
 public:
     QString id, source, target;
+    const LinkDirection direction;
     QPainterPath curve, hit, leader;
     QPolygonF sourceArrow, targetArrow;
     QPalette colors;
     QColor strokeColor;
     QGraphicsTextItem *label;
+    enum class IncidentRelation { None, Incoming, Outgoing, Both, Undirected };
+    IncidentRelation incidentRelation = IncidentRelation::None;
+    QColor incidentColor;
     LinkItem(const LinkPresentation &link, QPainterPath path, const QFont &font, const QPalette &palette,
              const QColor &stroke, std::vector<QRectF> &occupied, const LinkRouter &router,
              const QRectF &source, const QRectF &target)
-        : id(link.id), source(link.source), target(link.target), curve(std::move(path)), colors(palette),
-          strokeColor(stroke) {
+        : id(link.id), source(link.source), target(link.target), direction(link.direction),
+          curve(std::move(path)), colors(palette), strokeColor(stroke) {
         setZValue(1);
         setFlag(ItemIsSelectable);
         auto arrow = [this](qreal endPercent, qreal innerPercent) {
@@ -795,12 +799,49 @@ public:
     }
     QRectF boundingRect() const override { return hit.boundingRect().adjusted(-2, -2, 2, 2); }
     QPainterPath shape() const override { return hit; }
+    void setIncidentHighlight(const IncidentLinkHighlighting &policy, const QString &node) {
+        IncidentRelation relation = IncidentRelation::None;
+        if (policy.enabled && !node.isEmpty()) {
+            const bool atSource = source == node, atTarget = target == node;
+            if (atSource || atTarget) {
+                if (direction == LinkDirection::None) relation = IncidentRelation::Undirected;
+                else if (direction == LinkDirection::Both || (atSource && atTarget)) relation = IncidentRelation::Both;
+                else relation = (direction == LinkDirection::Forward) == atSource
+                    ? IncidentRelation::Outgoing : IncidentRelation::Incoming;
+            }
+        }
+        QColor color;
+        switch (relation) {
+        case IncidentRelation::Incoming:
+            color = policy.incoming.isValid() ? policy.incoming : colors.color(QPalette::Link);
+            break;
+        case IncidentRelation::Outgoing:
+            color = policy.outgoing.isValid() ? policy.outgoing : colors.color(QPalette::LinkVisited);
+            break;
+        case IncidentRelation::Both:
+            color = policy.both.isValid() ? policy.both : colors.color(QPalette::Highlight);
+            break;
+        case IncidentRelation::Undirected:
+            color = policy.undirected.isValid() ? policy.undirected : colors.color(QPalette::Text);
+            break;
+        case IncidentRelation::None: break;
+        }
+        const bool changed = color != incidentColor ||
+            (relation == IncidentRelation::None) != (incidentRelation == IncidentRelation::None);
+        incidentRelation = relation;
+        incidentColor = color;
+        if (changed && !isSelected()) update();
+    }
+    QColor effectiveStrokeColor() const {
+        if (isSelected()) return colors.color(QPalette::Highlight);
+        return incidentRelation == IncidentRelation::None ? strokeColor : incidentColor;
+    }
     QPen curvePen() const {
-        return QPen(isSelected() ? colors.color(QPalette::Highlight) : strokeColor,
-                    isSelected() ? 2 : 1, Qt::DashLine);
+        return QPen(effectiveStrokeColor(),
+                    isSelected() || incidentRelation != IncidentRelation::None ? 2 : 1, Qt::DashLine);
     }
     QPen leaderPen() const {
-        return QPen(isSelected() ? colors.color(QPalette::Highlight) : strokeColor, 1, Qt::DotLine);
+        return QPen(effectiveStrokeColor(), 1, Qt::DotLine);
     }
     void paint(QPainter *p, const QStyleOptionGraphicsItem *, QWidget *) override {
         const QPen pen = curvePen();
@@ -2242,6 +2283,15 @@ QGraphicsItem *MindMapView::nodeControlOwner(const QGraphicsItem *handle) const 
         handle->scene() != scene() || !nodeControlNode || nodeControlNode->scene() != scene()) return nullptr;
     return nodeControlNode;
 }
+void MindMapView::setIncidentLinkHighlighting(const IncidentLinkHighlighting &policy) {
+    if (incidentLinkHighlighting.enabled == policy.enabled &&
+        incidentLinkHighlighting.incoming == policy.incoming && incidentLinkHighlighting.outgoing == policy.outgoing &&
+        incidentLinkHighlighting.both == policy.both && incidentLinkHighlighting.undirected == policy.undirected) return;
+    incidentLinkHighlighting = policy;
+    const QString selectedNode = selectedNodes.size() == 1 ? *selectedNodes.cbegin() : QString();
+    for (auto *item : scene()->items())
+        if (auto *link = dynamic_cast<LinkItem *>(item)) link->setIncidentHighlight(incidentLinkHighlighting, selectedNode);
+}
 void MindMapView::setSelection(const QStringList &nodes, const QString &link) {
     const QString selectedLink = link;
     selectedNodes = selectedLink.isEmpty() ? QSet<QString>(nodes.cbegin(), nodes.cend()) : QSet<QString>();
@@ -2301,6 +2351,7 @@ void MindMapView::setSelection(const QStringList &nodes, const QString &link) {
             }
         } else if (auto *l = dynamic_cast<LinkItem *>(item)) {
             l->setSelected(l->id == selectedLink);
+            l->setIncidentHighlight(incidentLinkHighlighting, selectedNode);
             if (l->isSelected() && l->isVisible()) selectedLinkItem = l;
         }
     }

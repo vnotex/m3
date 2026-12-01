@@ -2,6 +2,7 @@
 #define M3_QT_EDITOR_H
 #include <m3/qt/export.h>
 #include <QByteArray>
+#include <QColor>
 #include <QImage>
 #include <QString>
 #include <QStringList>
@@ -163,6 +164,16 @@ struct SourceEditCommand {
 };
 using SourceEditHandler = std::function<std::optional<SourceEditCommand>(const SourceEdit &)>;
 using SourceEditApproval = std::function<bool(const SourceEdit &)>;
+// Opt-in canvas-only cross-link emphasis for one selected node. Invalid colors
+// follow the current item palette: Link, LinkVisited, Highlight and Text respectively.
+// Directions are relative to the selected endpoint; directed self-links use both.
+struct IncidentLinkHighlighting {
+    bool enabled = false;
+    QColor incoming;
+    QColor outgoing;
+    QColor both;
+    QColor undirected;
+};
 // Widget policy, initialized at construction; style and behavior have live setters.
 // No Qt-specific configuration enters the core.
 // Replace a shortcut list to rebind it, or clear it to disable its keyboard binding
@@ -301,6 +312,11 @@ public:
     ~MindMapEditor() override;
     // GUI-thread appearance/policy changes; no document edit or draft commit.
     void setStyle(const EditorConfig::Style &style);
+    // Updates in place, including read-only maps; unchanged policies are a no-op.
+    // Selected-link appearance wins. Groups/empty/link selections have no incident emphasis.
+    // No document/history/selection signals, draft commits, geometry or camera changes;
+    // painter/HTML exports omit it. Invalid colors keep following live palette changes.
+    void setIncidentLinkHighlighting(const IncidentLinkHighlighting &policy);
     // Applies both numbering preferences in one refresh; unchanged normalized values are a no-op.
     void setSectionNumbering(bool enabled, const QString &pattern);
     // Lowering a positive limit discards excess undo/redo states; 0 is unlimited.

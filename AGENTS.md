@@ -283,6 +283,31 @@ Do not recolor arbitrary factory descendants: factories with explicit control
 palettes also own any viewport palette synchronization across stylesheet boundaries.
 Coverage: `m3_qt_node_widget` and `m3_qt_link_widget`, including real viewport painting and child input.
 
+### Incident cross-link highlighting
+
+`MindMapEditor::setIncidentLinkHighlighting()` applies an editor-local, disabled-by-default
+`IncidentLinkHighlighting` policy, including in read-only maps. Exactly one selected node
+highlights all its visible incident cross-links; groups, empty and link selections do not.
+Classify stored `LinkDirection` against the selected endpoint, never screen position:
+Forward is outgoing at source/incoming at target; Backward reverses that; Both and directed
+self-links use `both`; None uses `undirected`, including undirected self-links.
+An explicitly selected link always retains its normal selected appearance.
+
+Invalid incoming/outgoing/both/undirected colors resolve from each current native item's
+`QPalette::Link` / `LinkVisited` / `Highlight` / `Text` respectively. Keep the original
+unresolved policy so theme/font/fold and other scene rebuilds resolve against the new palette
+when selection is restored. Failed loads retain the existing selection and highlight.
+Highlighted curves are 2 scene units wide with their original dash style; arrows share the
+color and label leaders remain 1-unit dotted strokes. Labels and hit geometry are unchanged.
+
+Keep classification/color separate from item selection. Reuse the existing selection link
+traversal; do not add another scene walk per selection. Policy changes update links in place,
+repainting only changed effective highlights; identical policies do nothing. Never call
+`setSelection()` from the setter, recreate selection widgets, interrupt gestures or commit
+drafts. This policy changes no JSON/history/document signals, selection, layout/routing or
+camera. Detached painter/HTML exports omit highlights. Positive regression checks must
+inspect actual scene painting/recorded pens, not detached exports.
+
 ### Node-properties placement
 
 Each editor owns one node-properties panel. `EditorConfig::separateNodePropertiesPanel`

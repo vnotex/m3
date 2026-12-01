@@ -4346,6 +4346,254 @@ static QPainterPath selectedLinkCurve(Editor &editor) {
     CHECK(painter.end() && !device.engine.strokes.empty());
     return selected.front()->mapToScene(device.engine.strokes.front().path);
 }
+static void incident_highlighting_case() {
+    const QByteArray fixture = R"({"schemaVersion":1,"rootId":"r","nodes":[
+        {"id":"r","topic":"Root","children":["a","b","c","d"]},
+        {"id":"a","topic":"Alpha"},{"id":"b","topic":"Beta"},{"id":"c","topic":"Gamma"},
+        {"id":"d","topic":"Unrelated node"}],
+        "crossLinks":[
+        {"id":"forward","source":"r","target":"a","directed":true,"topic":"Forward cross-link label"},
+        {"id":"reciprocal","source":"a","target":"r","directed":true,"topic":"Reciprocal cross-link label"},
+        {"id":"backward","source":"r","target":"b","directed":true,"style":{"arrowDirection":"backward"},"topic":"Backward cross-link label"},
+        {"id":"both","source":"r","target":"c","directed":true,"style":{"arrowDirection":"both"},"topic":"Both cross-link label"},
+        {"id":"none","source":"r","target":"c","directed":false,"style":{"arrowDirection":"both"},"topic":"Undirected cross-link label"},
+        {"id":"self","source":"r","target":"r","directed":true,"topic":"Directed self-link label"},
+        {"id":"self-backward","source":"r","target":"r","directed":true,"style":{"arrowDirection":"backward"},"topic":"Backward self-link label"},
+        {"id":"self-none","source":"r","target":"r","directed":false,"topic":"Undirected self-link label"},
+        {"id":"unrelated","source":"a","target":"b","directed":true,"topic":"Nonincident cross-link label"}]})";
+    const QStringList labels{QStringLiteral("Forward cross-link label"), QStringLiteral("Reciprocal cross-link label"),
+        QStringLiteral("Backward cross-link label"), QStringLiteral("Both cross-link label"),
+        QStringLiteral("Undirected cross-link label"), QStringLiteral("Directed self-link label"),
+        QStringLiteral("Backward self-link label"), QStringLiteral("Undirected self-link label"),
+        QStringLiteral("Nonincident cross-link label")};
+    const int arrowCounts[] = {1, 1, 1, 2, 0, 1, 1, 0, 1};
+    RawLabelConfig config;
+    config.showTreeEdges = false;
+    RawLabelEditor editor(config);
+    CHECK(editor.loadJson(fixture));
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Right));
+    showEditor(editor, QSize(1100, 750));
+    // Keep both undo and redo entries, so a policy change cannot quietly reset history.
+    CHECK(editor.updateNode(QStringLiteral("a"), QByteArray(R"({"note":"first"})")));
+    CHECK(editor.updateNode(QStringLiteral("a"), QByteArray(R"({"note":"second"})")));
+    CHECK(editor.undo() && editor.canUndo() && editor.canRedo());
+    editor.fitToContents();
+    pump();
+    const QByteArray semantic = editor.toJson();
+    auto &view = graphics(editor);
+    QSignalSpy changed(&editor, &Editor::documentChanged), selected(&editor, &Editor::selectionChanged);
+    QSignalSpy undo(&editor, &Editor::undoAvailable), redo(&editor, &Editor::redoAvailable);
+    QSignalSpy zoom(&editor, &Editor::zoomChanged), pending(&editor, &Editor::pendingEditChanged);
+    struct PaintedLink {
+        QGraphicsItem *item;
+        std::vector<HtmlPaintEngine::Stroke> strokes;
+        std::vector<QPolygonF> arrows;
+        std::vector<QColor> fills;
+        QPainterPath shape;
+        QRectF bounds;
+        QFont font;
+        QColor textColor;
+        QPointF labelPosition;
+    };
+    const auto paintLinks = [&] {
+        std::vector<PaintedLink> result;
+        for (const auto &label : labels) {
+            auto *text = textItem(editor, label);
+            auto *item = ownerItem(text);
+            HtmlPaintDevice device;
+            QPainter painter(&device);
+            item->paint(&painter, nullptr, nullptr);
+            CHECK(painter.end() && !device.engine.strokes.empty());
+            result.push_back({item, std::move(device.engine.strokes), std::move(device.engine.arrows),
+                std::move(device.engine.fills), item->shape(), item->sceneBoundingRect(), text->font(),
+                text->defaultTextColor(), text->scenePos()});
+        }
+        return result;
+    };
+    const auto sameGeometry = [](const PaintedLink &before, const PaintedLink &after) {
+        CHECK(before.shape == after.shape && before.bounds == after.bounds);
+        CHECK(before.font == after.font && before.textColor == after.textColor);
+        CHECK(before.labelPosition == after.labelPosition && before.arrows == after.arrows);
+        CHECK(before.strokes.size() == after.strokes.size());
+        for (size_t i = 0; i < before.strokes.size(); ++i)
+            CHECK(before.strokes[i].path == after.strokes[i].path);
+    };
+    const auto samePaint = [&](const std::vector<PaintedLink> &before, const std::vector<PaintedLink> &after) {
+        CHECK(before.size() == after.size());
+        for (size_t i = 0; i < before.size(); ++i) {
+            sameGeometry(before[i], after[i]);
+            CHECK(before[i].fills == after[i].fills);
+            for (size_t j = 0; j < before[i].strokes.size(); ++j)
+                CHECK(before[i].strokes[j].pen == after[i].strokes[j].pen);
+        }
+    };
+    const auto setPolicy = [&](const m3::qt::IncidentLinkHighlighting &policy) {
+        const auto before = paintLinks();
+        auto *scene = view.scene();
+        const auto selection = scene->selectedItems();
+        const auto nodes = editor.selectedNodeIds();
+        const auto link = editor.selectedLinkId();
+        const auto camera = view.viewportTransform();
+        const auto bounds = scene->sceneRect();
+        const auto json = editor.toJson();
+        const bool canUndo = editor.canUndo(), canRedo = editor.canRedo();
+        const auto changes = changed.size(), selections = selected.size(), undos = undo.size(), redos = redo.size();
+        const auto zooms = zoom.size(), drafts = pending.size();
+        editor.setIncidentLinkHighlighting(policy);
+        pump();
+        CHECK(view.scene() == scene && scene->selectedItems() == selection);
+        CHECK(editor.selectedNodeIds() == nodes && editor.selectedLinkId() == link);
+        CHECK(view.viewportTransform() == camera && scene->sceneRect() == bounds);
+        CHECK(editor.toJson() == json && editor.canUndo() == canUndo && editor.canRedo() == canRedo);
+        CHECK(changed.size() == changes && selected.size() == selections);
+        CHECK(undo.size() == undos && redo.size() == redos && zoom.size() == zooms && pending.size() == drafts);
+        const auto after = paintLinks();
+        for (size_t i = 0; i < before.size(); ++i) {
+            CHECK(before[i].item == after[i].item);
+            sameGeometry(before[i], after[i]);
+        }
+    };
+    editor.clearSelection();
+    const auto normal = paintLinks();
+    int leaders = 0;
+    for (size_t i = 0; i < normal.size(); ++i) {
+        CHECK(normal[i].arrows.size() == size_t(arrowCounts[i]));
+        CHECK(normal[i].strokes.front().pen.widthF() == 1);
+        leaders += int(normal[i].strokes.size()) - 1;
+    }
+    CHECK(leaders > 0); // Dense labels must exercise real displaced-label leaders.
+    CHECK(editor.selectNode(QStringLiteral("r")));
+    samePaint(normal, paintLinks()); // Opt-in: native default node selection changes no link paint.
+    const auto html = editor.toHtml();
+    const auto render = [&] {
+        QImage image(600, 450, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        CHECK(editor.renderMap(painter, QRectF(0, 0, 600, 450)) && painter.end());
+        return image;
+    };
+    const QImage exportedImage = render();
+    m3::qt::IncidentLinkHighlighting policy;
+    policy.enabled = true;
+    policy.incoming = QColor("#c42b49"); policy.outgoing = QColor("#147bc1");
+    policy.both = QColor("#8b43b9"); policy.undirected = QColor("#16845b");
+    // Relation tables are relative to the selected endpoint, never screen direction.
+    enum Relation { Normal = -1, Incoming, Outgoing, Both, Undirected };
+    const std::vector<int> root{Outgoing, Incoming, Incoming, Both, Undirected, Both, Both, Undirected, Normal};
+    const std::vector<int> alpha{Incoming, Outgoing, Normal, Normal, Normal, Normal, Normal, Normal, Outgoing};
+    const std::vector<int> beta{Normal, Normal, Outgoing, Normal, Normal, Normal, Normal, Normal, Incoming};
+    const std::vector<int> gamma{Normal, Normal, Normal, Both, Undirected, Normal, Normal, Normal, Normal};
+    const auto checkRelations = [&](const std::vector<int> &relations, const m3::qt::IncidentLinkHighlighting &colors) {
+        const QColor relationColors[] = {colors.incoming, colors.outgoing, colors.both, colors.undirected};
+        // An unselected native node shares the normal cross-link stroke palette.
+        HtmlPaintDevice native;
+        QPainter painter(&native);
+        const QString unselectedTopic = editor.selectedNodeId() == QStringLiteral("r")
+            ? QStringLiteral("Alpha") : QStringLiteral("Root");
+        ownerItem(textItem(editor, unselectedTopic))->paint(&painter, nullptr, nullptr);
+        CHECK(painter.end() && !native.engine.strokes.empty());
+        const QColor normalColor = native.engine.strokes.front().pen.color();
+        const auto painted = paintLinks();
+        CHECK(painted.size() == relations.size());
+        for (size_t i = 0; i < painted.size(); ++i) {
+            const auto &link = painted[i];
+            const bool highlighted = relations[i] != Normal;
+            const QColor expected = highlighted ? relationColors[relations[i]] : normalColor;
+            CHECK(link.arrows.size() == size_t(arrowCounts[i]));
+            CHECK(link.strokes.front().pen.color() == expected);
+            CHECK(link.strokes.front().pen.widthF() == (highlighted ? 2 : 1));
+            CHECK(link.strokes.front().pen.style() == normal[i].strokes.front().pen.style());
+            for (size_t j = 1; j < link.strokes.size(); ++j) {
+                CHECK(link.strokes[j].pen.color() == expected);
+                CHECK(link.strokes[j].pen.widthF() == 1 && link.strokes[j].pen.style() == Qt::DotLine);
+            }
+            for (const QColor &fill : link.fills) CHECK(fill == expected);
+        }
+    };
+    setPolicy(policy);
+    checkRelations(root, policy);
+    CHECK(editor.toHtml() == html && render() == exportedImage);
+    CHECK(editor.selectNode(QStringLiteral("d"))); samePaint(normal, paintLinks());
+    CHECK(editor.selectNode(QStringLiteral("a"))); checkRelations(alpha, policy);
+    shortcut(editor, Qt::Key_Down);
+    CHECK(editor.selectedNodeId() == QStringLiteral("b")); checkRelations(beta, policy);
+    CHECK(editor.selectNode(QStringLiteral("c"))); checkRelations(gamma, policy);
+    CHECK(editor.selectNode(QStringLiteral("r")));
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::ControlModifier, labelPoint(editor, QStringLiteral("Beta")));
+    pump();
+    CHECK(editor.selectedNodeIds().size() == 2 && editor.selectedNodeId().isEmpty());
+    samePaint(normal, paintLinks());
+    editor.clearSelection(); samePaint(normal, paintLinks());
+    CHECK(editor.selectLink(QStringLiteral("forward")));
+    const auto nativeSelection = paintLinks();
+    policy.enabled = false; setPolicy(policy); samePaint(nativeSelection, paintLinks());
+    CHECK(nativeSelection.front().strokes.front().pen.color() == editor.palette().color(QPalette::Highlight));
+    CHECK(nativeSelection.front().strokes.front().pen.widthF() == 2);
+    policy.enabled = true; setPolicy(policy); samePaint(nativeSelection, paintLinks());
+    CHECK(editor.selectNode(QStringLiteral("r")));
+    policy.incoming = QColor("#e05228"); policy.outgoing = QColor("#2852e0");
+    setPolicy(policy); checkRelations(root, policy);
+    policy.enabled = false; setPolicy(policy); samePaint(normal, paintLinks());
+    policy.enabled = true; setPolicy(policy); checkRelations(root, policy);
+    // Policy updates cannot accept/end an inline draft or replace its input/caret.
+    shortcut(editor, Qt::Key_F2);
+    auto *input = &topicInput(editor);
+    input->setPlainText(QStringLiteral("Uncommitted root"));
+    const auto cursor = input->textCursor();
+    CHECK(editor.hasPendingEdit());
+    policy.both = QColor("#af428f"); setPolicy(policy);
+    CHECK(activeTopicInput(editor) == input && input->hasFocus());
+    CHECK(input->toPlainText() == QStringLiteral("Uncommitted root"));
+    CHECK(input->textCursor().position() == cursor.position() && editor.hasPendingEdit());
+    CHECK(editor.toJson() == semantic && editor.toHtml() == html && render() == exportedImage);
+    topicKey(editor, Qt::Key_Escape);
+    CHECK(changed.isEmpty() && undo.isEmpty() && redo.isEmpty());
+    CHECK(editor.canUndo() && editor.canRedo());
+
+    // Invalid colors are resolved anew against the current native palette.
+    m3::qt::IncidentLinkHighlighting automatic;
+    automatic.enabled = true;
+    setPolicy(automatic);
+    for (int theme = 0; theme != 2; ++theme) {
+        QPalette palette = editor.palette();
+        palette.setColor(QPalette::Link, QColor(theme ? "#df7135" : "#af3155"));
+        palette.setColor(QPalette::LinkVisited, QColor(theme ? "#3468cb" : "#25613b"));
+        palette.setColor(QPalette::Highlight, QColor(theme ? "#8544ad" : "#b36e24"));
+        palette.setColor(QPalette::Text, QColor(theme ? "#203141" : "#493525"));
+        editor.setPalette(palette); pump();
+        auto resolved = automatic;
+        resolved.incoming = palette.color(QPalette::Link); resolved.outgoing = palette.color(QPalette::LinkVisited);
+        resolved.both = palette.color(QPalette::Highlight); resolved.undirected = palette.color(QPalette::Text);
+        CHECK(editor.selectedNodeId() == QStringLiteral("r")); checkRelations(root, resolved);
+        setPolicy(policy); checkRelations(root, policy);
+        palette.setColor(QPalette::Link, QColor("#37a2a8"));
+        palette.setColor(QPalette::LinkVisited, QColor("#e78929"));
+        palette.setColor(QPalette::Highlight, QColor("#746be2"));
+        palette.setColor(QPalette::Text, QColor("#17212b"));
+        editor.setPalette(palette); pump();
+        checkRelations(root, policy); // Explicit colors survive live palette rebuilds.
+        setPolicy(automatic);
+    }
+    setPolicy(policy);
+    CHECK(editor.setLayoutDirection(Editor::LayoutDirection::Left));
+    CHECK(editor.selectedNodeId() == QStringLiteral("r")); checkRelations(root, policy);
+    CHECK(editor.setExpanded(QStringLiteral("r"), false));
+    CHECK(editor.setExpanded(QStringLiteral("r"), true));
+    checkRelations(root, policy);
+    CHECK(editor.toJson() == semantic && changed.isEmpty());
+    const auto beforeFailure = paintLinks();
+    // Error diagnostics resize the viewport; the scene transform is the zoom state.
+    const auto camera = view.transform();
+    CHECK(!editor.loadJson(QByteArray("{invalid")));
+    CHECK(editor.toJson() == semantic && editor.selectedNodeId() == QStringLiteral("r"));
+    CHECK(view.transform() == camera && editor.canUndo() && editor.canRedo());
+    samePaint(beforeFailure, paintLinks());
+    CHECK(editor.loadJson(fixture));
+    CHECK(editor.selectedNodeId() == QStringLiteral("r") && !editor.canUndo() && !editor.canRedo());
+    checkRelations(root, policy); // The newly installed scene is classified after restoring selection.
+    CHECK(editor.selectNode(QStringLiteral("a"))); checkRelations(alpha, policy);
+}
+
 static void routing_case() {
     const auto singleSegment = [](const QPainterPath &path) {
         return path.elementCount() == 2 && path.elementAt(0).type == QPainterPath::MoveToElement &&
@@ -18607,6 +18855,7 @@ int main(int argc, char **argv) {
         else if (name == "graph_edits") { graph_edits_case(); graph_edits_scene(); }
         else if (name == "images") { images_case(); image_activation_case(); }
         else if (name == "render") { render_case(); stroke_contrast_case(); routing_case(); }
+        else if (name == "incident_highlighting") incident_highlighting_case();
         else if (name == "balanced_clockwise") balanced_clockwise_case();
         else if (name == "navigation") navigation_case();
         else if (name == "outline_navigation") outline_navigation_case();
