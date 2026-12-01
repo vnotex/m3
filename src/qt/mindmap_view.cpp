@@ -605,6 +605,7 @@ QRectF placeLabel(const QRectF &initial, const std::vector<QRectF> &occupied) {
     }
     return best;
 }
+constexpr qreal linkArrowLength = 9;
 // Cross-links are drawn after layout: node rectangles are immutable obstacles.
 class LinkRouter {
 public:
@@ -745,7 +746,8 @@ public:
             if (length > 0) {
                 tangent /= length;
                 const QPointF normal(-tangent.y(), tangent.x());
-                result << end << end - tangent * 9 + normal * 3 << end - tangent * 9 - normal * 3;
+                result << end << end - tangent * linkArrowLength + normal * 3
+                       << end - tangent * linkArrowLength - normal * 3;
             }
             return result;
         };
@@ -865,7 +867,17 @@ std::unique_ptr<QGraphicsScene> buildScene(Presentation presentation, const QFon
         nodes.push_back(node.rectangle);
         occupied.push_back(node.rectangle.adjusted(-2, -2, 2, 2));
     }
+    using Pair = std::pair<QString, QString>;
+    struct LinkGroup {
+        std::vector<const LinkPresentation *> links;
+        bool hasTreeEdge = false;
+    };
+    std::map<Pair, LinkGroup> groups;
+    for (const auto &link : presentation.links)
+        groups[{std::min(link.source, link.target), std::max(link.source, link.target)}].links.push_back(&link);
     if (showTreeEdges) for (const auto &edge : presentation.treeEdges) {
+        const auto group = groups.find({std::min(edge.source, edge.target), std::max(edge.source, edge.target)});
+        if (group != groups.end()) group->second.hasTreeEdge = true;
         const auto *target = nodePresentations.value(edge.target);
         const QRectF parent = nodePresentations.value(edge.source)->rectangle, child = target->rectangle;
         QPainterPath path;
@@ -888,17 +900,31 @@ std::unique_ptr<QGraphicsScene> buildScene(Presentation presentation, const QFon
         if (html) html->treeEdges.push_back({edge.source, edge.target, path, item->pen()});
     }
     const LinkRouter router(nodes);
-    using Pair = std::pair<QString, QString>;
-    std::map<Pair, std::vector<const LinkPresentation *>> groups;
-    for (const auto &link : presentation.links)
-        groups[{std::min(link.source, link.target), std::max(link.source, link.target)}].push_back(&link);
     for (const auto &group : groups) {
-        const auto &links = group.second;
+        const auto &links = group.second.links;
         const QRectF canonicalFrom = nodePresentations.value(group.first.first)->rectangle,
                      canonicalTo = nodePresentations.value(group.first.second)->rectangle;
-        QPointF normal = canonicalTo.center() - canonicalFrom.center();
-        const qreal length = std::hypot(normal.x(), normal.y());
-        if (length > 0) normal = QPointF(-normal.y(), normal.x()) / length;
+        const bool self = group.first.first == group.first.second;
+        QPointF fromBoundary, toBoundary;
+        if (!self) {
+            fromBoundary = boundary(canonicalFrom, canonicalTo.center());
+            toBoundary = boundary(canonicalTo, canonicalFrom.center());
+        }
+        bool straight = !self && links.size() == 1 && !group.second.hasTreeEdge;
+        if (straight) {
+            const auto direction = links.front()->direction;
+            const int heads = direction == LinkDirection::Both ? 2 : direction == LinkDirection::None ? 0 : 1;
+            const qreal arrowSpace = heads * linkArrowLength;
+            const QPointF chord = toBoundary - fromBoundary;
+            const qreal lengthSquared = QPointF::dotProduct(chord, chord);
+            straight = lengthSquared > 0 && lengthSquared >= arrowSpace * arrowSpace;
+        }
+        QPointF normal;
+        if (!straight && !self) {
+            normal = canonicalTo.center() - canonicalFrom.center();
+            const qreal length = std::hypot(normal.x(), normal.y());
+            if (length > 0) normal = QPointF(-normal.y(), normal.x()) / length;
+        }
         for (size_t i = 0; i < links.size(); ++i) {
             const auto &link = *links[i];
             const QRectF source = nodePresentations.value(link.source)->rectangle,
@@ -911,10 +937,17 @@ std::unique_ptr<QGraphicsScene> buildScene(Presentation presentation, const QFon
                 const QPointF corner(source.right() + radius, source.top() - radius);
                 path.cubicTo(corner, corner, to);
             } else {
-                const QPointF from = boundary(source, target.center()), to = boundary(target, source.center());
-                const qreal offset = 24 * (qreal(i) - (qreal(links.size()) - 1) / 2 + 1);
+                const bool canonical = link.source == group.first.first;
+                const QPointF from = canonical ? fromBoundary : toBoundary,
+                              to = canonical ? toBoundary : fromBoundary;
                 path.moveTo(from);
-                path.quadTo((from + to) / 2 + normal * offset, to);
+                if (straight) {
+                    // The router checks the full selectable stroke before accepting this chord.
+                    path.lineTo(to);
+                } else {
+                    const qreal offset = 24 * (qreal(i) - (qreal(links.size()) - 1) / 2 + 1);
+                    path.quadTo((from + to) / 2 + normal * offset, to);
+                }
             }
             path = router.route(path, source, target, i);
             auto *item = new LinkItem(link, std::move(path), font, palette, stroke, occupied, router, source, target);

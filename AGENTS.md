@@ -464,6 +464,22 @@ approval/autosave reentrancy. Application source parsing and persistence belong 
 - **Atomic children:** `addNodes(parentId, nodesJson, index)` inserts a nonempty array of complete native property records in one transaction/history step, preserving selection. Require string topics; caller-supplied `id`, `children` and `expanded` are forbidden. Generated IDs and children retain input order; invalid entries abort the whole candidate. Main-branch colors use the same unused-color palette policy as `addNode`, including colors assigned earlier in the batch.
 - **Images:** the example intentionally supplies no image I/O, so image nodes keep placeholders. Connect `imageRequested(url, requestId)` before loading (or call `reloadImages()` after connecting). The host fetches/decodes and calls `provideImage(url, requestId, pixels)` on the GUI thread with the original URL/ID; null `QImage` means unavailable. Stale/duplicate responses are ignored. Use QObject contexts/`QPointer` for asynchronous lifetime safety and enforce scheme, path, size and network limits in the host. `examples/qt_demo_window.cpp` illustrates one loader; Qt Network is demo/host policy, not an editor dependency.
 
+## Cross-link routing
+
+`buildScene()` owns the shared live/painter/HTML geometry; core layout places nodes only.
+Prefer one straight boundary segment for a single non-self cross-link with no visible tree
+connector for the unordered endpoint pair. Mark that connector in the existing grouped links
+while painting tree edges, not with a second index or repeated full-tree scans. Reuse group
+boundary attachments in either direction and skip curve-normal work for straight candidates.
+Use the shared 9px arrow length to reserve room for each displayed head; short chords retain
+the existing curved preference. Self/parallel/reciprocal groups retain their existing lanes.
+`LinkRouter::route` checks the full 8px selectable stroke and routes blocked segments around
+node obstacles. Keep label leaders, hit areas, arrow tangents and export collection on that
+same resulting path. No node reflow, persisted routing style or public API is involved.
+Coverage: straight horizontal/vertical/diagonal segments, visible hierarchy separation,
+short directed chords, obstruction/removal and scene/HTML parity in `m3_qt_render`, plus
+existing `html_edges`, `link_interaction` and selected-widget cases.
+
 ## HTML/SVG export boundary
 
 `MindMapController::toHtml()` prepares committed visible content and asks `MindMapView` to fill

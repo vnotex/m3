@@ -141,8 +141,9 @@ in the HTML visual map: stored topics, inline edits and semantic exports remain 
 `EditorConfig::showTreeEdges` defaults to `true`. Set it to `false` at construction for a
 cross-link-only presentation: the canvas, `renderMap()` and HTML omit tree strokes, while
 balanced placement, parent relationships, node borders, selection and keyboard hierarchy
-remain intact. Directed, reciprocal, parallel and self cross-links are unchanged. This is
-editor-local presentation policy, not a different layout or persisted document field.
+remain intact. Cross-link identities and directions are unchanged; eligible single links can
+be straight when the hierarchy strokes are hidden. This is editor-local presentation policy,
+not a different layout or persisted document field.
 
 Shift-click or Ctrl-click nodes to toggle them in a multi-selection. A plain click selects one node; Escape or an empty-space click clears the selection. With multiple nodes selected, **Delete** is the only mutating action: properties and editing handles are hidden, and right-clicking a selected member offers Delete and Copy. Deletion asks once, removes selected subtrees and their incident links, and counts overlapping ancestor/descendant selections once. Delete is disabled if the root is selected. Hosts can query `selectedNodeIds()`; `selectedNodeId()` is empty for a multi-selection, and `selectionChanged` still fires for every membership change.
 
@@ -155,6 +156,11 @@ Right-click a single node and choose **Duplicate** to copy its entire branch, in
 The single-node context menu orders field editors as **Add Tags**, **Add Icons**, **Add URL**, **Add Image**, **Add Note**, matching the properties panel. **T** and **O** open the same tags input and searchable emoji picker directly below the selected node, without opening the panel. Both inputs retain existing entries and place the caret at the end for appending comma-separated values. Edits apply immediately and support undo/redo; Enter closes the tags input, while Escape dismisses either popup without reverting applied edits. **N** and Add Note use the host's note editor; URL and image entries use the host's insertion dialogs. All five actions are disabled in read-only maps and are absent for links, empty canvas and multi-selections.
 
 Select a single node to show its top-right create-link button (Lucide `waypoints`). Drag the button onto another node to create an undirected cross-link and immediately edit its topic. F2 or double-click edits an existing node/link topic inline; Enter accepts, Escape cancels the draft, and clicking outside saves. Canceling the first draft keeps the newly created link. A selected link shows a square at each endpoint; drag either square onto a visible node to change its source or destination. The drag previews the connection; release commits it. Escape, an interrupted drag, or an invalid/unchanged drop leaves the link intact.
+
+Single cross-links use straight boundary-to-boundary segments when their selectable stroke
+clears the nodes and there is room for their arrowheads. Blocked segments use the obstacle
+router's detours. Self-links, parallel/reciprocal links and links beside a visible hierarchy
+connector retain separate routes. The canvas, painter output and HTML share this routing.
 
 Right-click a single node and choose **Expand All** or **Collapse All** to unfold or fold that node and every descendant. Other branches and orphan trees keep their current folds. Both actions work in read-only maps and are disabled on leaf nodes. Folding remains local view state: it does not change the saved map, undo/redo history or layout positions.
 

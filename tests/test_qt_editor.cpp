@@ -4336,7 +4336,126 @@ static void stroke_contrast_case() {
     }
 }
 
+static QPainterPath selectedLinkCurve(Editor &editor) {
+    CHECK(!editor.selectedLinkId().isEmpty());
+    const auto selected = graphics(editor).scene()->selectedItems();
+    CHECK(selected.size() == 1);
+    HtmlPaintDevice device;
+    QPainter painter(&device);
+    selected.front()->paint(&painter, nullptr, nullptr);
+    CHECK(painter.end() && !device.engine.strokes.empty());
+    return selected.front()->mapToScene(device.engine.strokes.front().path);
+}
 static void routing_case() {
+    const auto singleSegment = [](const QPainterPath &path) {
+        return path.elementCount() == 2 && path.elementAt(0).type == QPainterPath::MoveToElement &&
+               path.elementAt(1).type == QPainterPath::LineToElement;
+    };
+    const auto checkStraight = [&](Editor &map, const QString &sourceTopic, const QString &targetTopic) {
+        CHECK(map.selectLink(QStringLiteral("single")));
+        const auto path = selectedLinkCurve(map);
+        CHECK(singleSegment(path));
+        const auto onBoundary = [](const QRectF &rect, const QPointF &point) {
+            constexpr qreal tolerance = 0.001;
+            CHECK(rect.adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point));
+            CHECK(std::min({std::abs(point.x() - rect.left()), std::abs(point.x() - rect.right()),
+                            std::abs(point.y() - rect.top()), std::abs(point.y() - rect.bottom())}) < tolerance);
+        };
+        const auto nodeOutline = [&](const QString &topic) {
+            auto *node = ownerItem(textItem(map, topic));
+            return node->mapRectToScene(node->shape().boundingRect());
+        };
+        onBoundary(nodeOutline(sourceTopic), path.pointAtPercent(0));
+        onBoundary(nodeOutline(targetTopic), path.pointAtPercent(1));
+        const QPointF delta = path.pointAtPercent(1) - path.pointAtPercent(0);
+        CHECK(QPointF::dotProduct(delta, delta) > 0);
+        return delta;
+    };
+    const QByteArray direct = R"({"schemaVersion":1,"rootId":"r","nodes":[
+        {"id":"r","topic":"Root","children":["a"]},
+        {"id":"a","topic":"Wide child for diagonal routing"}],
+        "crossLinks":[{"id":"single","source":"r","target":"a","directed":true,"topic":"Direct"}]})";
+    for (bool treeEdges : {false, true}) {
+        RawLabelConfig config;
+        config.showTreeEdges = treeEdges;
+        RawLabelEditor map(config);
+        CHECK(map.loadJson(direct));
+        showEditor(map);
+        const auto semantic = exported(map);
+        for (const auto direction : {Editor::LayoutDirection::Right, Editor::LayoutDirection::Left,
+                                     Editor::LayoutDirection::Balanced, Editor::LayoutDirection::Outline}) {
+            CHECK(map.setLayoutDirection(direction));
+            CHECK(map.selectLink(QStringLiteral("single")));
+            if (treeEdges) {
+                if (direction == Editor::LayoutDirection::Right || direction == Editor::LayoutDirection::Left)
+                    CHECK(!singleSegment(selectedLinkCurve(map))); // Do not merge a cross-link into its tree edge.
+            } else {
+                const auto delta = checkStraight(map, QStringLiteral("Root"), QStringLiteral("Wide child for diagonal routing"));
+                CHECK(std::abs(delta.x()) > 0.001);
+                if (direction == Editor::LayoutDirection::Outline) CHECK(std::abs(delta.y()) > 0.001);
+                else CHECK(std::abs(delta.y()) < 0.001);
+                const auto point = curvePoint(map, QStringLiteral("Direct"),
+                    {topicRect(map, QStringLiteral("Root")), topicRect(map, QStringLiteral("Wide child for diagonal routing"))});
+                map.clearSelection();
+                QTest::mouseClick(graphics(map).viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                CHECK(map.selectedLinkId() == QStringLiteral("single"));
+                clickLabel(map, QStringLiteral("Direct"));
+                CHECK(map.selectedLinkId() == QStringLiteral("single"));
+            }
+            map.clearSelection();
+            const HtmlPage page(map.toHtml());
+            if (treeEdges) compareHtmlScene(map, page);
+            else {
+                const auto curves = page.classes(QStringLiteral("m3-link-curve"));
+                CHECK(curves.size() == 1);
+                CHECK(singleSegment(htmlPath(page.elements[curves.front()].attributes.value(QStringLiteral("d")))));
+            }
+        }
+        CHECK(exported(map) == semantic);
+    }
+    const QByteArray peers = R"({"schemaVersion":1,"rootId":"r","nodes":[
+        {"id":"r","topic":"Root","children":["a","b"]},
+        {"id":"a","topic":"A"},{"id":"b","topic":"B"}],
+        "crossLinks":[{"id":"single","source":"a","target":"b","directed":true,
+                       "topic":"Direct","style":{"arrowDirection":"both"}}]})";
+    RawLabelConfig peerConfig;
+    peerConfig.confirmSubtreeDeletion = false;
+    RawLabelEditor peersMap(peerConfig);
+    CHECK(peersMap.loadJson(peers));
+    showEditor(peersMap);
+    for (const auto direction : {Editor::LayoutDirection::Right, Editor::LayoutDirection::Left}) {
+        CHECK(peersMap.setLayoutDirection(direction));
+        const auto delta = checkStraight(peersMap, QStringLiteral("A"), QStringLiteral("B"));
+        CHECK(std::abs(delta.x()) < 0.001 && std::abs(delta.y()) >= 18);
+        peersMap.clearSelection();
+        compareHtmlScene(peersMap, HtmlPage(peersMap.toHtml()));
+    }
+    CHECK(peersMap.setLayoutDirection(Editor::LayoutDirection::Outline));
+    CHECK(peersMap.selectLink(QStringLiteral("single")));
+    CHECK(!singleSegment(selectedLinkCurve(peersMap))); // The 8px gap cannot fit two 9px arrowheads.
+    CHECK(peersMap.setLayoutDirection(Editor::LayoutDirection::Right));
+    const auto reverse = peersMap.addLink(QStringLiteral("b"), QStringLiteral("a"), true);
+    CHECK(!reverse.isEmpty());
+    CHECK(peersMap.selectLink(QStringLiteral("single")));
+    const auto forwardPath = selectedLinkCurve(peersMap);
+    CHECK(!singleSegment(forwardPath));
+    CHECK(peersMap.selectLink(reverse));
+    CHECK(selectedLinkCurve(peersMap).toReversed() != forwardPath);
+    CHECK(peersMap.removeLink(reverse));
+    CHECK(peersMap.selectLink(QStringLiteral("single")));
+    CHECK(singleSegment(selectedLinkCurve(peersMap)));
+
+    Json blocked = Json::parse(peers.constData());
+    blocked["nodes"][0]["children"] = Json::array({"a", "block", "b"});
+    blocked["nodes"].push_back({{"id", "block"}, {"topic", "Obstacle across the direct route"}});
+    CHECK(peersMap.loadJson(encoded(blocked)));
+    CHECK(peersMap.setLayoutDirection(Editor::LayoutDirection::Right));
+    CHECK(peersMap.selectLink(QStringLiteral("single")));
+    CHECK(selectedLinkCurve(peersMap).elementCount() > 2);
+    auto *routed = graphics(peersMap).scene()->selectedItems().front();
+    CHECK(!routed->mapToScene(routed->shape()).intersects(topicRect(peersMap, QStringLiteral("Obstacle across the direct route"))));
+    CHECK(peersMap.removeNode(QStringLiteral("block")));
+    checkStraight(peersMap, QStringLiteral("A"), QStringLiteral("B"));
     Json input = Json::parse(R"({"schemaVersion":1,"rootId":"r","nodes":[
         {"id":"r","topic":"Root","children":["a","b","c","d","e"]},
         {"id":"a","topic":"Start"},
@@ -18103,16 +18222,6 @@ static QFrame *linkWidgetBubble(Editor &editor) {
         }
     }
     throw std::runtime_error("Missing link widget bubble");
-}
-static QPainterPath selectedLinkCurve(Editor &editor) {
-    CHECK(!editor.selectedLinkId().isEmpty());
-    const auto selected = graphics(editor).scene()->selectedItems();
-    CHECK(selected.size() == 1);
-    HtmlPaintDevice device;
-    QPainter painter(&device);
-    selected.front()->paint(&painter, nullptr, nullptr);
-    CHECK(painter.end() && !device.engine.strokes.empty());
-    return selected.front()->mapToScene(device.engine.strokes.front().path);
 }
 static void link_widget_case() {
     RawLabelConfig config;
