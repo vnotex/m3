@@ -62,6 +62,22 @@ M3Status m3_mindmap_collect_image_references(const char *json_utf8, char **out_j
         *out_json = snapshot(images);
     });
 }
+M3Status m3_mindmap_collect_link_references(const char *json_utf8, char **out_json) {
+    if (out_json) *out_json = nullptr;
+    return boundary([&] {
+        argument(json_utf8 && out_json);
+        const auto model = m3::decode_document(m3::parse(json_utf8));
+        auto links = m3::Json::array();
+        for (const auto *node : m3::preorder(model)) {
+            if (!node->attrs.hyperlink.empty()) {
+                links.push_back(m3::Json{{"nodeId", node->id},
+                                         {"topic", node->attrs.topic},
+                                         {"url", node->attrs.hyperlink}});
+            }
+        }
+        *out_json = snapshot(links);
+    });
+}
 M3Status m3_mindmap_to_json(const M3Mindmap *map, char **out_json) {
     if (out_json) *out_json = nullptr;
     return boundary([&] { argument(map && out_json); *out_json = snapshot(m3::encode_document(map->model)); });

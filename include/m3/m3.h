@@ -87,6 +87,17 @@ M3_API M3Status m3_mindmap_from_json(const char *json_utf8, M3Mindmap **out_map)
  * slot is set to NULL before work, including on failure. Empty/malformed JSON
  * and invalid schemas retain the importer's status and diagnostic conventions. */
 M3_API M3Status m3_mindmap_collect_image_references(const char *json_utf8, char **out_json);
+/* Collect node hyperlink URLs from any JSON document accepted by m3_mindmap_from_json.
+ * Returns an owned JSON array of {"nodeId":string,"topic":string,"url":string} objects
+ * in main-tree-then-orphan-tree preorder, including all descendants regardless of editor
+ * visibility. Every node with a nonempty hyperLink contributes one entry, including
+ * duplicate URLs across distinct nodes. URLs are not fetched, filtered, normalized or
+ * decoded beyond JSON string decoding.
+ * Input is borrowed and unchanged; the snapshot survives input release and must
+ * be freed with m3_string_free. Both arguments are required; a supplied output
+ * slot is set to NULL before work, including on failure. Empty/malformed JSON
+ * and invalid schemas retain the importer's status and diagnostic conventions. */
+M3_API M3Status m3_mindmap_collect_link_references(const char *json_utf8, char **out_json);
 M3_API M3Status m3_mindmap_to_json(const M3Mindmap *map, char **out_json);
 /* Lossy nested outline, not native schemaVersion 1 or a full-document export.
  * Each node is {"id":string,"topic":string,"children":[node,...]}.
