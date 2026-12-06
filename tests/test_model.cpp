@@ -158,10 +158,11 @@ static void images() {
     CHECK(Json::parse(owned.get()) == expected); // Input storage has been overwritten and released.
     CHECK(collect("{}") == Json::array());
     CHECK(collect(R"({"schemaVersion":1,"rootId":"r","nodes":[{"id":"r"}]})") == Json::array());
-    CHECK(collect(R"({"image":{},"expanded":false,"children":[
+    const char *escaped_images = R"({"image":{},"expanded":false,"children":[
         {"image":{"url":"//server/share/image.png"}},
         {"image":{"url":"/absolute.png"}},
-        {"image":{"url":"assets/../images/quoted\"\\name.png"}}]})") ==
+        {"image":{"url":"assets/../images/quoted\"\\name.png"}}]})";
+    CHECK(collect(escaped_images) ==
         Json::array({"", "//server/share/image.png", "/absolute.png", "assets/../images/quoted\"\\name.png"}));
     // Mind Elixir image fields are ignored by its importer, not interpreted by this API.
     CHECK(collect(R"({"nodeData":{"image":{"url":"ignored.png"},"children":[{"image":42}]}})") == Json::array());
