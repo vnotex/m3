@@ -9332,6 +9332,72 @@ static void properties_case() {
         CHECK(topicRect(tagged, topic).size() == topicRect(untagged, topic).size());
         CHECK(topicRect(tagged, topic).height() < taggedSize.height());
     }
+    // Optional host URL action appears icon-only at the end of the URL row and obeys panel editability.
+    {
+        RawLabelEditor urlActionEditor;
+        CHECK(urlActionEditor.loadJson(encoded(editorFixture())));
+        showEditor(urlActionEditor, QSize(1100, 900));
+        CHECK(urlActionEditor.selectNode(QStringLiteral("r")));
+        expandProperties(urlActionEditor);
+        auto *urlBtn = urlActionEditor.findChild<QToolButton *>(QStringLiteral("nodeUrlAction"));
+        CHECK(urlBtn && !urlBtn->isVisible() && urlBtn->toolButtonStyle() == Qt::ToolButtonIconOnly);
+        QPixmap pm(16, 16);
+        pm.fill(Qt::blue);
+        auto action = std::make_unique<QAction>(QIcon(pm), QStringLiteral("Insert Link"));
+        action->setToolTip(QStringLiteral("Insert Link\tCtrl+K"));
+        int triggers = 0;
+        QObject::connect(action.get(), &QAction::triggered, [&] { ++triggers; });
+        urlActionEditor.setNodeUrlAction(action.get());
+        pump();
+        CHECK(urlBtn->isVisible() && urlBtn->isEnabled());
+        CHECK(urlBtn->defaultAction() == action.get());
+        CHECK(urlBtn->toolButtonStyle() == Qt::ToolButtonIconOnly);
+        CHECK(urlBtn->toolTip() == QStringLiteral("Insert Link\tCtrl+K"));
+        urlBtn->click();
+        CHECK(triggers == 1);
+        // Panel editability gates button enablement even while the host action stays enabled.
+        urlActionEditor.setReadOnly(true);
+        pump();
+        CHECK(!urlBtn->isEnabled());
+        action->setToolTip(QStringLiteral("Insert Link"));
+        CHECK(!urlBtn->isEnabled() && urlBtn->toolTip() == QStringLiteral("Insert Link"));
+        urlActionEditor.setReadOnly(false);
+        pump();
+        CHECK(urlBtn->isEnabled());
+        urlActionEditor.setBasicMode(true);
+        pump();
+        CHECK(!urlBtn->isEnabled());
+        urlActionEditor.setBasicMode(false);
+        pump();
+        CHECK(urlBtn->isEnabled());
+        action->setEnabled(false);
+        CHECK(!urlBtn->isEnabled());
+        action->setEnabled(true);
+        CHECK(urlBtn->isEnabled());
+        // Embedded <-> separated relocation preserves the button and bound action.
+        urlActionEditor.setSeparateNodePropertiesPanel(true);
+        auto *sepPanel = urlActionEditor.nodePropertiesPanel();
+        CHECK(sepPanel && sepPanel->findChild<QToolButton *>(QStringLiteral("nodeUrlAction")) == urlBtn);
+        sepPanel->show();
+        pump();
+        CHECK(urlBtn->isVisible() && urlBtn->isEnabled() && urlBtn->defaultAction() == action.get());
+        urlActionEditor.clearSelection();
+        pump();
+        CHECK(!urlBtn->isEnabled());
+        CHECK(urlActionEditor.selectNode(QStringLiteral("r")));
+        pump();
+        CHECK(urlBtn->isEnabled());
+        // Clearing or destroying the action hides the button cleanly.
+        urlActionEditor.setNodeUrlAction(nullptr);
+        pump();
+        CHECK(!urlBtn->isVisible() && !urlBtn->defaultAction());
+        urlActionEditor.setNodeUrlAction(action.get());
+        pump();
+        CHECK(urlBtn->isVisible() && urlBtn->defaultAction() == action.get());
+        action.reset();
+        pump();
+        CHECK(!urlBtn->isVisible() && !urlBtn->defaultAction());
+    }
 }
 
 static void focus_root_case() {

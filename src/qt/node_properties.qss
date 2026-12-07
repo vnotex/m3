@@ -65,3 +65,19 @@ QToolButton#nodeTextColor:enabled:!checked:pressed,
 QToolButton#nodeFillColor:enabled:!checked:pressed {
     background: palette(mid);
 }
+
+QToolButton#nodeUrlAction {
+    border: 1px solid palette(mid);
+    border-radius: 4px;
+    padding: 4px;
+}
+
+QToolButton#nodeUrlAction:enabled:hover {
+    border-color: palette(text);
+    background: palette(midlight);
+}
+
+QToolButton#nodeUrlAction:enabled:pressed {
+    border: 2px solid palette(text);
+    padding: 4px 2px 2px 4px;
+}

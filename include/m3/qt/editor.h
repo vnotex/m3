@@ -379,6 +379,11 @@ public:
     // Collapse the embedded card and focus the canvas, including read-only or no selection.
     // Idempotent; keeps document, selection and zoom. No effect in separated mode.
     void collapseNodeProperties();
+    // Optional host-owned action shown as an icon-only button at the end of the URL
+    // row in the node properties panel. Passing nullptr hides the button. The host
+    // owns the action lifetime; destroying it clears and hides the button. Panel
+    // editability gates button enablement alongside action->isEnabled().
+    void setNodeUrlAction(QAction *action);
     QString resourceBasePath() const;
     // Normalize as at construction and invalidate/re-request image resources.
     // Document, selection, inline draft and camera remain unchanged.

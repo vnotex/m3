@@ -551,7 +551,24 @@ public:
         tags = line("nodeTags", tr("&Tags") + QLatin1Char(' '), tr("Tags"));
         icons = new EmojiLineEdit(body);
         line("nodeIcons", tr("&Icons"), tr("Icons"), icons);
-        url = line("nodeUrl", tr("&URL"), tr("URL"));
+        url = new QLineEdit(body);
+        url->setObjectName(QStringLiteral("nodeUrl"));
+        url->setAccessibleName(tr("URL"));
+        url->setMinimumWidth(80);
+        urlActionButton = new QToolButton(body);
+        urlActionButton->setObjectName(QStringLiteral("nodeUrlAction"));
+        urlActionButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        urlActionButton->setFocusPolicy(Qt::StrongFocus);
+        urlActionButton->setIconSize(QSize(16, 16));
+        urlActionButton->setVisible(false);
+        auto *urlRow = new QHBoxLayout;
+        urlRow->setContentsMargins(0, 0, 0, 0);
+        urlRow->setSpacing(4);
+        urlRow->addWidget(url, 1);
+        urlRow->addWidget(urlActionButton);
+        auto *urlLabel = new QLabel(tr("&URL"), body);
+        urlLabel->setBuddy(url);
+        fields->addRow(urlLabel, urlRow);
         imageUrl = line("nodeImageUrl", tr("I&mage"), tr("Image"));
         imageUrl->setPlaceholderText(tr("Image URL or reference"));
         tags->setPlaceholderText(tr("Separate with commas"));
@@ -705,6 +722,43 @@ public:
         palette->setEnabled(!value);
         for (auto *input : {tags, static_cast<QLineEdit *>(icons), url, imageUrl}) input->setReadOnly(value);
         if (note) note->setReadOnly(value);
+        updateUrlActionState();
+    }
+    void setUrlAction(QAction *action) {
+        if (urlAction == action) return;
+        disconnect(urlActionDestroyed);
+        disconnect(urlActionChanged);
+        if (urlAction) urlActionButton->removeAction(urlAction);
+        urlAction = action;
+        urlActionButton->setDefaultAction(action);
+        urlActionButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        if (action) {
+            urlActionDestroyed = connect(action, &QObject::destroyed, this, [this] {
+                disconnect(urlActionChanged);
+                urlAction.clear();
+                urlActionButton->setDefaultAction(nullptr);
+                urlActionButton->setIcon(QIcon());
+                urlActionButton->setToolTip(QString());
+                urlActionButton->setText(QString());
+                urlActionButton->setVisible(false);
+                updateUrlActionState();
+                reposition();
+            });
+            urlActionChanged = connect(action, &QAction::changed, this, [this] {
+                updateUrlActionState();
+            });
+            urlActionButton->setVisible(true);
+        } else {
+            urlActionButton->setIcon(QIcon());
+            urlActionButton->setToolTip(QString());
+            urlActionButton->setText(QString());
+            urlActionButton->setVisible(false);
+        }
+        updateUrlActionState();
+        reposition();
+    }
+    void updateUrlActionState() {
+        urlActionButton->setEnabled(urlAction && urlAction->isEnabled() && canEdit());
     }
     enum class Action { ToggleBold, ToggleItalic, ResetStyle, TextColor, FillColor, Note, ToggleProperties };
     void activate(Action action) {
@@ -822,7 +876,10 @@ private:
     QLabel *title, *subtitle;
     QScrollArea *scroll;
     QComboBox *fontSize;
-    QToolButton *toggle, *bold, *italic, *reset, *textColor, *fillColor;
+    QToolButton *toggle, *bold, *italic, *reset, *textColor, *fillColor, *urlActionButton;
+    QPointer<QAction> urlAction;
+    QMetaObject::Connection urlActionDestroyed;
+    QMetaObject::Connection urlActionChanged;
     QLineEdit *tags, *url, *imageUrl;
     EmojiLineEdit *icons;
     QFormLayout *fields;
@@ -2209,6 +2266,7 @@ void MindMapEditor::setSeparateNodePropertiesPanel(bool separate) {
         focused->setFocus(Qt::OtherFocusReason);
 }
 void MindMapEditor::collapseNodeProperties() { if (d->properties) d->properties->collapse(); }
+void MindMapEditor::setNodeUrlAction(QAction *action) { if (d->properties) d->properties->setUrlAction(action); }
 void MindMapEditor::setStyle(const EditorConfig::Style &style) {
     if (isSourceEditBusy()) return;
     d->config.style = style;
