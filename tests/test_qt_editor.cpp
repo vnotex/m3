@@ -3424,6 +3424,58 @@ static void image_context_menu_case() {
         });
         CHECK(requested && shown == !deleteInCallback && alive.isNull() && borrowed.isNull());
     }
+    // Single-node context menu hook: read-only, multi-select suppression, and destruction safety.
+    {
+        RawLabelEditor editor;
+        prepare(editor);
+        QString requestedId;
+        int requests = 0;
+        QObject::connect(&editor, &Editor::nodeContextMenuRequested, &editor,
+            [&](const QString &id, QMenu *menu) {
+                ++requests;
+                requestedId = id;
+                menu->addAction(QStringLiteral("Host node action"), menu, [&] {
+                    requestedId += QStringLiteral(":triggered");
+                });
+            });
+        for (bool readOnly : {false, true}) {
+            editor.setReadOnly(readOnly);
+            CHECK(editor.selectNode(QStringLiteral("a")));
+            requestedId.clear();
+            CHECK(contextMenu(editor, labelPoint(editor, QStringLiteral("Alpha")), [](QMenu &menu) {
+                textAction(menu, {QStringLiteral("Host node action")}).trigger();
+            }));
+            CHECK(requestedId == QStringLiteral("a:triggered"));
+        }
+        CHECK(requests == 2);
+        // Multi-selection must not emit nodeContextMenuRequested.
+        QTest::mouseClick(graphics(editor).viewport(), Qt::LeftButton, Qt::ControlModifier,
+                          labelPoint(editor, topic));
+        CHECK(editor.selectedNodeIds().size() == 2);
+        CHECK(contextMenu(editor, labelPoint(editor, QStringLiteral("Alpha")), [](QMenu &menu) {
+            menu.close();
+        }));
+        CHECK(requests == 2);
+    }
+    for (bool deleteInCallback : {false, true}) {
+        auto editor = std::make_unique<RawLabelEditor>();
+        prepare(*editor);
+        QPointer<Editor> alive(editor.get());
+        QPointer<QMenu> borrowed;
+        bool requested = false;
+        QObject::connect(editor.get(), &Editor::nodeContextMenuRequested,
+            [&](const QString &id, QMenu *menu) {
+                CHECK(id == root);
+                requested = true;
+                borrowed = menu;
+                if (deleteInCallback) editor.reset();
+                else menu->addAction(QStringLiteral("Close editor"), menu, [&] { editor.reset(); });
+            });
+        const bool shown = contextMenu(*editor, labelPoint(*editor, topic), [](QMenu &menu) {
+            textAction(menu, {QStringLiteral("Close editor")}).trigger();
+        });
+        CHECK(requested && shown == !deleteInCallback && alive.isNull() && borrowed.isNull());
+    }
 }
 
 static void images_case() {

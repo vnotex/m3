@@ -1978,31 +1978,35 @@ public:
             const QPoint globalPoint = view->mapToGlobal(point);
             std::optional<NodeField> field;
             {
-                QMenu menu(host);
+                // Parent ownership may destroy the menu inside a host callback or exec.
+                QPointer<QMenu> menu = new QMenu(host);
                 if (controller->selectedNodeIds().size() > 1) {
-                    menu.addAction(deleteSelection);
+                    menu->addAction(deleteSelection);
                 } else if (hasNode) {
                     const auto node = controller->nodeProperties(nodeId);
-                    if (!guard || node.id.isEmpty()) return;
-                    menu.addActions({addChild, addSibling, addSiblingBefore});
-                    menu.addAction(tr("Duplicate"), host, [this, binding] {
+                    if (!guard || !menu || node.id.isEmpty()) {
+                        if (menu) delete menu.data();
+                        return;
+                    }
+                    menu->addActions({addChild, addSibling, addSiblingBefore});
+                    menu->addAction(tr("Duplicate"), host, [this, binding] {
                         if (validNodeBinding(binding)) controller->duplicateNode(binding.node);
                     })->setEnabled(canEditNode() && !controller->hasSourceEditHandler());
-                    menu.addSeparator();
-                    menu.addActions({copySelection, pasteSelection});
-                    menu.addSeparator();
-                    menu.addAction(editSelection);
+                    menu->addSeparator();
+                    menu->addActions({copySelection, pasteSelection});
+                    menu->addSeparator();
+                    menu->addAction(editSelection);
                     const auto addField = [&](const QString &label, NodeField target) {
-                        auto *action = menu.addAction(label);
+                        auto *action = menu->addAction(label);
                         action->setEnabled(canFormat());
-                        QObject::connect(action, &QAction::triggered, &menu, [&field, target] { field = target; });
+                        QObject::connect(action, &QAction::triggered, menu.data(), [&field, target] { field = target; });
                     };
                     addField(tr("Add Tags"), NodeField::Tags);
                     addField(tr("Add Icons"), NodeField::Icons);
                     addField(tr("Add URL"), NodeField::Url);
                     addField(tr("Add Image"), NodeField::Image);
                     addField(tr("Add Note"), NodeField::Note);
-                    auto *branchMenu = menu.addMenu(tr("Branch Color"));
+                    auto *branchMenu = menu->addMenu(tr("Branch Color"));
                     branchMenu->setEnabled(canFormat());
                     auto *branchGroup = new QActionGroup(branchMenu);
                     branchGroup->setExclusive(true);
@@ -2031,28 +2035,37 @@ public:
                         const QString hex = QString::fromLatin1(entry.hex);
                         addBranchColor(tr("%1 (%2)").arg(QCoreApplication::translate("m3::qt::NodeColors", entry.name), hex), QColor(hex), hex);
                     }
-                    menu.addSeparator();
-                    menu.addAction(tr("Expand All"), host, [this, nodeId] {
+                    menu->addSeparator();
+                    menu->addAction(tr("Expand All"), host, [this, nodeId] {
                         controller->setExpanded(nodeId, true, true);
                     })->setEnabled(toggleExpanded->isEnabled());
-                    menu.addAction(tr("Collapse All"), host, [this, nodeId] {
+                    menu->addAction(tr("Collapse All"), host, [this, nodeId] {
                         controller->setExpanded(nodeId, false, true);
                     })->setEnabled(toggleExpanded->isEnabled());
-                    menu.addSeparator();
-                    menu.addActions({move, detachNode, deleteSelection, up, down});
+                    menu->addSeparator();
+                    menu->addActions({move, detachNode, deleteSelection, up, down});
+                    emit host->nodeContextMenuRequested(nodeId, menu.data());
+                    if (!guard || !menu) return;
+                    if (linkEpoch != formattingEpoch || !host->isEnabled()) {
+                        delete menu.data();
+                        return;
+                    }
                 } else if (!linkId.isEmpty()) {
                     const auto link = controller->linkChoice(linkId);
-                    if (!guard || link.id.isEmpty()) return;
-                    menu.addAction(editSelection);
-                    menu.addSeparator();
-                    auto *group = new QActionGroup(&menu);
+                    if (!guard || !menu || link.id.isEmpty()) {
+                        if (menu) delete menu.data();
+                        return;
+                    }
+                    menu->addAction(editSelection);
+                    menu->addSeparator();
+                    auto *group = new QActionGroup(menu.data());
                     group->setExclusive(true);
                     const struct { const char *text; LinkDirection direction; } choices[] = {
                         {"---", LinkDirection::None}, {"<---", LinkDirection::Backward},
                         {"--->", LinkDirection::Forward}, {"<--->", LinkDirection::Both}
                     };
                     for (const auto &choice : choices) {
-                        auto *action = menu.addAction(QString::fromLatin1(choice.text));
+                        auto *action = menu->addAction(QString::fromLatin1(choice.text));
                         action->setEnabled(!controller->isReadOnly() && !controller->hasSourceEditHandler() && !controller->isSourceEditBusy());
                         action->setCheckable(true);
                         group->addAction(action);
@@ -2061,24 +2074,25 @@ public:
                             controller->setLinkDirection(linkId, direction);
                         });
                     }
-                    menu.addSeparator();
-                    menu.addAction(deleteSelection);
+                    menu->addSeparator();
+                    menu->addAction(deleteSelection);
                 } else {
-                    menu.addActions({rootSelection, fitWidth, fit, resetZoom, zoomIn, zoomOut});
-                    menu.addSeparator();
-                    menu.addAction(addOrphan);
-                    menu.addSeparator();
-                    menu.addAction(helpAction);
-                    emit host->backgroundContextMenuRequested(&menu);
-                    if (!guard) return;
+                    menu->addActions({rootSelection, fitWidth, fit, resetZoom, zoomIn, zoomOut});
+                    menu->addSeparator();
+                    menu->addAction(addOrphan);
+                    menu->addSeparator();
+                    menu->addAction(helpAction);
+                    emit host->backgroundContextMenuRequested(menu.data());
+                    if (!guard || !menu) return;
                 }
                 if (!linkId.isEmpty() || controller->selectedNodeIds().size() > 1) {
-                    menu.addSeparator();
-                    menu.addAction(copySelection);
+                    menu->addSeparator();
+                    menu->addAction(copySelection);
                 }
-                menu.exec(globalPoint);
+                menu->exec(globalPoint);
+                if (menu) delete menu.data();
             }
-            // Host field editors may destroy this editor; the stack menu must be gone first.
+            // Host field editors may destroy this editor; the menu must be gone first.
             if (guard && field) editNodeField(*field, binding, globalPoint);
         });
         QObject::connect(controller, &MindMapController::documentChanged, editor, [this, editor] {

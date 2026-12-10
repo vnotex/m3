@@ -625,6 +625,11 @@ signals:
     // selections and resize handles do not dispatch. Do not retain/delete the menu;
     // host actions must guard editor lifetime and revalidate their target when triggered.
     void nodeImageContextMenuRequested(const QString &nodeId, QMenu *menu);
+    // Single-node context menu after native actions are populated and inline drafts are
+    // committed, including read-only and basic/outline-preview modes. Connect synchronously
+    // on the GUI thread. The menu is borrowed only during this call; do not retain/delete it.
+    // Host actions must guard editor lifetime and revalidate their target when triggered.
+    void nodeContextMenuRequested(const QString &nodeId, QMenu *menu);
     void imageRequested(const QString &url, quint64 requestId);
     void errorOccurred(const QString &message);
     // Extend the no-selection menu after any inline draft is committed.
