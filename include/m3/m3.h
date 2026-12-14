@@ -132,6 +132,20 @@ M3_API M3Status m3_mindmap_get_outline_json(const M3Mindmap *map, char **out_jso
  * edits/destruction and must be released with m3_string_free. Both arguments
  * are required; a non-null output slot is set to NULL even on failure. */
 M3_API M3Status m3_mindmap_to_markdown(const M3Mindmap *map, char **out_markdown);
+typedef struct M3MarkdownOptions {
+    /* Non-zero emits <a id="m3-node-..."></a> HTML anchors on headings/items
+     * and links cross-references to those anchors. When 0, anchors are omitted
+     * and cross-references emit readable text labels instead of anchor links. */
+    int include_anchors;
+    /* Non-zero escapes Markdown/HTML punctuation and #tag prefixes as literal text.
+     * When 0, topics, #tags, icons and notes emit readable unescaped text while
+     * keeping link/image syntax and URL destinations valid. */
+    int escape_text;
+} M3MarkdownOptions;
+/* Parameterized Markdown projection. Passing NULL options is identical to
+ * m3_mindmap_to_markdown (include_anchors=1, escape_text=1). */
+M3_API M3Status m3_mindmap_to_markdown_with_options(
+    const M3Mindmap *map, const M3MarkdownOptions *options, char **out_markdown);
 M3_API void m3_mindmap_destroy(M3Mindmap *map);
 M3_API M3Status m3_mindmap_get_node_json(const M3Mindmap *map, const char *node_id, char **out_json);
 /* Insert one leaf at [0, sibling_count] or M3_APPEND. A non-null empty parent_id

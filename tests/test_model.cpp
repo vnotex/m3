@@ -290,6 +290,54 @@ static void markdown() {
     CHECK(std::string(owned.get()) == text);
     map.reset();
     CHECK(std::string(owned.get()) == text);
+
+    // Parameterized Markdown options (readable mode, anchor-only, escape-only, NULL defaults).
+    auto md_opts = [](const Map &m, const M3MarkdownOptions *opts) {
+        char *raw = nullptr;
+        ok(m3_mindmap_to_markdown_with_options(m.get(), opts, &raw));
+        Text t(raw, m3_string_free);
+        CHECK(t);
+        return std::string(t.get());
+    };
+    char *bad_out = reinterpret_cast<char *>(1);
+    CHECK(m3_mindmap_to_markdown_with_options(nullptr, nullptr, &bad_out) == M3_ERR_INVALID_ARGUMENT);
+    CHECK(bad_out == nullptr);
+    auto readable_map = load(Json::parse(R"({
+        "schemaVersion": 1, "rootId": "r",
+        "nodes": [
+            {"id": "r", "topic": "Hutongs & Old Beijing", "icons": ["🚲"], "tags": ["old-beijing"],
+             "note": "Line 1.\r\n    indented line\r\n\r\nPara 2.",
+             "children": ["a"]},
+            {"id": "a", "topic": "path\\ [tag]\\", "image": {"url": "img.png", "width": 0, "height": 0}}
+        ],
+        "crossLinks": [
+            {"id": "l1", "source": "r", "target": "a", "directed": true, "topic": "See also"}
+        ]
+    })"));
+    CHECK(m3_mindmap_to_markdown_with_options(readable_map.get(), nullptr, nullptr) == M3_ERR_INVALID_ARGUMENT);
+    CHECK(md_opts(readable_map, nullptr) == std::string(markdown_text(readable_map).get()));
+    const M3MarkdownOptions strict_opts{1, 1};
+    CHECK(md_opts(readable_map, &strict_opts) == std::string(markdown_text(readable_map).get()));
+
+    const M3MarkdownOptions clean_opts{0, 0};
+    const std::string clean = md_opts(readable_map, &clean_opts);
+    CHECK(clean.rfind("# Hutongs & Old Beijing\n\n", 0) == 0);
+    CHECK(clean.find("<a id=") == std::string::npos);
+    CHECK(clean.find("\n#old-beijing\n\n") != std::string::npos);
+    CHECK(clean.find("Line 1.\n    indented line\n\nPara 2.\n\n") != std::string::npos);
+    CHECK(clean.find("↗ path\\ [tag]\\ (See also)\n\n") != std::string::npos);
+    CHECK(clean.find("![path\\\\ \\[tag\\]\\\\](<img.png>)\n") != std::string::npos);
+
+    const M3MarkdownOptions anchored_clean_opts{1, 0};
+    const std::string anchored_clean = md_opts(readable_map, &anchored_clean_opts);
+    CHECK(anchored_clean.rfind("# <a id=\"m3-node-72\"></a>Hutongs & Old Beijing\n\n", 0) == 0);
+    CHECK(anchored_clean.find("[↗ path\\\\ \\[tag\\]\\\\](#m3-node-61 \"See also\")\n\n") != std::string::npos);
+
+    const M3MarkdownOptions no_anchor_escaped_opts{0, 1};
+    const std::string no_anchor_escaped = md_opts(readable_map, &no_anchor_escaped_opts);
+    CHECK(no_anchor_escaped.rfind("# Hutongs &amp; Old Beijing\n\n", 0) == 0);
+    CHECK(no_anchor_escaped.find("<a id=") == std::string::npos);
+    CHECK(no_anchor_escaped.find("\\#old\\-beijing\n\n") != std::string::npos);
 }
 
 static void markdown_edges() {

@@ -90,6 +90,19 @@ M3Status m3_mindmap_to_markdown(const M3Mindmap *map, char **out_markdown) {
     if (out_markdown) *out_markdown = nullptr;
     return boundary([&] { argument(map && out_markdown); *out_markdown = snapshot(m3::encode_markdown(map->model)); });
 }
+M3Status m3_mindmap_to_markdown_with_options(
+    const M3Mindmap *map, const M3MarkdownOptions *options, char **out_markdown) {
+    if (out_markdown) *out_markdown = nullptr;
+    return boundary([&] {
+        argument(map && out_markdown);
+        m3::MarkdownOptions opts;
+        if (options) {
+            opts.include_anchors = options->include_anchors != 0;
+            opts.escape_text = options->escape_text != 0;
+        }
+        *out_markdown = snapshot(m3::encode_markdown(map->model, opts));
+    });
+}
 M3Status m3_mindmap_get_node_json(const M3Mindmap *map, const char *id, char **out_json) {
     if (out_json) *out_json = nullptr;
     return boundary([&] { argument(map && out_json); id_argument(id); *out_json = snapshot(m3::encode_node(m3::get_node(map->model, id))); });

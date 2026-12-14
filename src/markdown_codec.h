@@ -2,6 +2,10 @@
 #define M3_MARKDOWN_CODEC_H
 #include "model.h"
 namespace m3 {
-std::string encode_markdown(const Model &model);
+struct MarkdownOptions {
+    bool include_anchors = true;
+    bool escape_text = true;
+};
+std::string encode_markdown(const Model &model, const MarkdownOptions &options = {});
 }
 #endif

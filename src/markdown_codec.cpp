@@ -2,7 +2,7 @@
 #include <string_view>
 namespace m3 {
 namespace {
-void append_text(std::string &out, std::string_view text) {
+void append_escaped_text(std::string &out, std::string_view text) {
     for (size_t i = 0; i < text.size(); ++i) {
         const auto byte = static_cast<unsigned char>(text[i]);
         switch (byte) {
@@ -29,9 +29,31 @@ void append_text(std::string &out, std::string_view text) {
         }
     }
 }
-void append_topic(std::string &out, const std::string &topic) {
+void append_readable_text(std::string &out, std::string_view text, bool bracketed) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+            out += "<br>";
+        } else if (ch == '\n') {
+            out += "<br>";
+        } else if (bracketed && (ch == '\\' || ch == '[' || ch == ']')) {
+            out += '\\';
+            out += ch;
+        } else {
+            out += ch;
+        }
+    }
+}
+void append_text(std::string &out, std::string_view text, const MarkdownOptions &options,
+                 bool bracketed = false) {
+    if (options.escape_text) append_escaped_text(out, text);
+    else append_readable_text(out, text, bracketed);
+}
+void append_topic(std::string &out, const std::string &topic, const MarkdownOptions &options,
+                  bool bracketed = false) {
     if (topic.empty()) out += "(untitled)";
-    else append_text(out, topic);
+    else append_text(out, topic, options, bracketed);
 }
 void append_anchor(std::string &out, const std::string &id) {
     static constexpr char hex[] = "0123456789abcdef";
@@ -52,7 +74,8 @@ void append_destination(std::string &out, const std::string &url) {
         else out += static_cast<char>(byte);
     }
 }
-void append_note(std::string &out, size_t indent, std::string_view note) {
+void append_note(std::string &out, size_t indent, std::string_view note,
+                 const MarkdownOptions &options) {
     bool paragraph = false;
     while (!note.empty()) {
         const auto end = note.find_first_of("\r\n");
@@ -68,27 +91,31 @@ void append_note(std::string &out, size_t indent, std::string_view note) {
             paragraph = false;
             continue;
         }
-        if (paragraph) out += "\\\n";
+        if (paragraph) out += options.escape_text ? "\\\n" : "\n";
         out.append(indent, ' ');
-        // Authored indentation is text, not a Markdown code block or nested list.
-        while (!line.empty() && line.front() == ' ') {
-            out += "&#32;";
-            line.remove_prefix(1);
+        if (options.escape_text) {
+            // Authored indentation is text, not a Markdown code block or nested list.
+            while (!line.empty() && line.front() == ' ') {
+                out += "&#32;";
+                line.remove_prefix(1);
+            }
+            append_escaped_text(out, line);
+        } else {
+            out.append(line.data(), line.size());
         }
-        append_text(out, line);
         paragraph = true;
     }
     if (paragraph) out += "\n\n";
 }
 void append_values(std::string &out, size_t indent, const std::vector<std::string> &values,
-                   const char *prefix) {
+                   const char *prefix, const MarkdownOptions &options) {
     bool first = true;
     for (const auto &value : values) {
         if (value.empty()) continue;
         if (first) out.append(indent, ' ');
         else out += ' ';
         out += prefix;
-        append_text(out, value);
+        append_text(out, value, options);
         first = false;
     }
     if (!first) out += "\n\n";
@@ -111,31 +138,48 @@ void append_title(std::string &out, const std::string &title) {
         }
     }
 }
-void append_reference(std::string &out, const Reference &reference) {
-    out += '[';
-    if (reference.link->icon.find_first_not_of(" \t\r\n\f\v") != std::string::npos) {
-        append_text(out, reference.link->icon);
-        out += ' ';
+void append_reference(std::string &out, const Reference &reference,
+                      const MarkdownOptions &options) {
+    const bool has_icon =
+        reference.link->icon.find_first_not_of(" \t\r\n\f\v") != std::string::npos;
+    if (options.include_anchors) {
+        out += '[';
+        if (has_icon) {
+            append_text(out, reference.link->icon, options, true);
+            out += ' ';
+        }
+        out += "↗ ";
+        append_topic(out, reference.node->attrs.topic, options, true);
+        out += "](#";
+        append_anchor(out, reference.node->id);
+        if (!reference.link->topic.empty()) {
+            out += " \"";
+            append_title(out, reference.link->topic);
+            out += '"';
+        }
+        out += ')';
+    } else {
+        if (has_icon) {
+            append_text(out, reference.link->icon, options);
+            out += ' ';
+        }
+        out += "↗ ";
+        append_topic(out, reference.node->attrs.topic, options);
+        if (!reference.link->topic.empty()) {
+            out += " (";
+            append_text(out, reference.link->topic, options);
+            out += ')';
+        }
     }
-    out += "↗ ";
-    append_topic(out, reference.node->attrs.topic);
-    out += "](#";
-    append_anchor(out, reference.node->id);
-    if (!reference.link->topic.empty()) {
-        out += " \"";
-        append_title(out, reference.link->topic);
-        out += '"';
-    }
-    out += ')';
 }
 void append_content(std::string &out, size_t indent, const Attributes &attrs,
-                    const std::vector<Reference> *references) {
-    append_values(out, indent, attrs.icons, "");
-    append_values(out, indent, attrs.tags, "\\#");
+                    const std::vector<Reference> *references, const MarkdownOptions &options) {
+    append_values(out, indent, attrs.icons, "", options);
+    append_values(out, indent, attrs.tags, options.escape_text ? "\\#" : "#", options);
     if (!attrs.hyperlink.empty()) {
         out.append(indent, ' ');
         out += '[';
-        append_text(out, attrs.hyperlink);
+        append_text(out, attrs.hyperlink, options, true);
         out += "](<";
         append_destination(out, attrs.hyperlink);
         out += ">)\n\n";
@@ -145,23 +189,23 @@ void append_content(std::string &out, size_t indent, const Attributes &attrs,
         bool first = true;
         for (const auto &reference : *references) {
             if (!first) out += ' ';
-            append_reference(out, reference);
+            append_reference(out, reference, options);
             first = false;
         }
         out += "\n\n";
     }
-    append_note(out, indent, attrs.note);
+    append_note(out, indent, attrs.note, options);
     if (attrs.image && !attrs.image->url.empty()) {
         out.append(indent, ' ');
         out += "![";
-        append_topic(out, attrs.topic);
+        append_topic(out, attrs.topic, options, true);
         out += "](<";
         append_destination(out, attrs.image->url);
         out += ">)\n\n";
     }
 }
 }
-std::string encode_markdown(const Model &model) {
+std::string encode_markdown(const Model &model, const MarkdownOptions &options) {
     std::unordered_map<const Node *, std::vector<Reference>> references;
     for (const auto *link : sorted_links(model)) {
         const auto *source = &get_node(model, link->source);
@@ -192,13 +236,16 @@ std::string encode_markdown(const Model &model) {
             out += "- ";
             indent = (frame.depth - 5) * 4;
         }
-        out += "<a id=\"";
-        append_anchor(out, node.id);
-        out += "\"></a>";
-        append_topic(out, node.attrs.topic);
+        if (options.include_anchors) {
+            out += "<a id=\"";
+            append_anchor(out, node.id);
+            out += "\"></a>";
+        }
+        append_topic(out, node.attrs.topic, options);
         out += "\n\n";
         const auto related = references.find(&node);
-        append_content(out, indent, node.attrs, related == references.end() ? nullptr : &related->second);
+        append_content(out, indent, node.attrs,
+                       related == references.end() ? nullptr : &related->second, options);
         for (auto it = node.children.rbegin(); it != node.children.rend(); ++it)
             pending.push_back({&get_node(model, *it), frame.depth + 1});
     }
