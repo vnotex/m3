@@ -137,9 +137,11 @@ typedef struct M3MarkdownOptions {
      * and links cross-references to those anchors. When 0, anchors are omitted
      * and cross-references emit readable text labels instead of anchor links. */
     int include_anchors;
-    /* Non-zero escapes Markdown/HTML punctuation and #tag prefixes as literal text.
-     * When 0, topics, #tags, icons and notes emit readable unescaped text while
-     * keeping link/image syntax and URL destinations valid. */
+    /* Non-zero projects stored text literally, independently of include_anchors.
+     * M3_USE_CMARK builds escape for the VNote parser and field context, keeping
+     * harmless punctuation such as #tag readable. Standalone builds default to
+     * conservative punctuation escaping. Zero allows authored Markdown/HTML in
+     * topics, tags, icons and notes while protecting link brackets and destinations. */
     int escape_text;
 } M3MarkdownOptions;
 /* Parameterized Markdown projection. Passing NULL options is identical to

@@ -9,6 +9,7 @@ option(M3_BUILD_SHARED "Build m3 as a shared library" ON)
 option(M3_BUILD_TESTS "Build m3 tests" ${_m3_top_level})
 option(M3_BUILD_QT "Build the Qt editor library" OFF)
 option(M3_BUILD_QT_DEMO "Build the Qt editor demo" ${M3_BUILD_QT})
+option(M3_USE_CMARK "Use the embedding application's VNote cmark target for Markdown text" OFF)
 option(M3_INSTALL "Install m3 libraries, headers and package configuration" ON)
 if(M3_BUILD_QT_DEMO AND NOT M3_BUILD_QT)
     message(FATAL_ERROR "M3_BUILD_QT_DEMO requires M3_BUILD_QT")
@@ -40,6 +41,15 @@ target_include_directories(m3core PUBLIC
     $<INSTALL_INTERFACE:include>)
 # Private, unmodified nlohmann/json 3.11.3 at 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03.
 target_include_directories(m3core SYSTEM PRIVATE third_party)
+if(M3_USE_CMARK)
+    if(NOT TARGET cmark)
+        message(FATAL_ERROR "M3_USE_CMARK requires the VNote cmark target")
+    endif()
+    # Only the bundled core opts in. Standalone tests (including the separate
+    # m3_fault_core with its replacement allocator) need no cmark dependency.
+    target_compile_definitions(m3core PRIVATE M3_USE_CMARK)
+    target_link_libraries(m3core PRIVATE cmark)
+endif()
 
 include(GNUInstallDirs)
 if(M3_INSTALL)
