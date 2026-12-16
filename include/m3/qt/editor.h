@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QImage>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QKeySequence>
@@ -547,6 +548,8 @@ public:
                         bool backward = false, bool incremental = false);
     // Clear Find state without changing selection, camera or local folding.
     void clearFind();
+    // Membership in the current unfolded presentation, independent of pan/zoom.
+    bool isNodeVisible(const QString &id) const;
     bool selectNode(const QString &id);
     bool selectLink(const QString &id);
     void clearSelection();
@@ -578,6 +581,13 @@ public:
     bool isZoomFit() const;
     void zoom(qreal factor);
     void resetZoom();
+    // Scene coordinates, independent of zoom mode. No center is available during
+    // deferred startup centering/fit. A settled hidden camera can still be read.
+    std::optional<QPointF> cameraCenter() const;
+    bool isCameraReady() const;
+    // Pan only, clamped to the current map. Requires a ready, shown viewport;
+    // never changes selection, focus, zoom, folds, document or edit history.
+    void setCameraCenter(const QPointF &center);
     // Positive steps scroll right/down, negative steps left/up, using native
     // scrollbar single-step actions.
     void scrollSteps(int horizontal, int vertical);
@@ -601,6 +611,8 @@ signals:
     // fit means Width or Page; query zoomMode() to distinguish them.
     // Mode transitions emit even at the same scale; pan never emits.
     void zoomChanged(qreal factor, bool fit);
+    // A usable viewport after show, resize, enable or a deferred camera operation.
+    void cameraReady();
     // Committed semantic changes only, never draft typing or camera/selection/folding.
     void documentChanged();
     // View-only: emitted after a successful actual layout change, including API calls.

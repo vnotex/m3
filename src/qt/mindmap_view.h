@@ -68,6 +68,9 @@ public:
     void ensureNodeVisible(const QString &id, const QRect &occlusion = {});
     void ensureLinkVisible(const QString &id);
     void centerNode(const QString &id);
+    std::optional<QPointF> cameraCenter() const;
+    bool isCameraReady() const;
+    void setCameraCenter(const QPointF &center);
     using ZoomMode = MindMapEditor::ZoomMode;
     void fitContents();
     void fitWidth();
@@ -89,6 +92,7 @@ public:
     void focusCanvas(Qt::FocusReason reason = Qt::OtherFocusReason);
 signals:
     void zoomChanged(qreal factor, bool fit);
+    void cameraReady();
     void pendingEditChanged(bool pending);
     void linkCreationRequested(const QString &source, const QString &target);
     void linkEndpointChangeRequested(const QString &id, bool source, const QString &original, const QString &node);

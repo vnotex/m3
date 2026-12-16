@@ -1595,7 +1595,11 @@ bool MindMapView::viewportEvent(QEvent *event) {
     handleNodeClickEvent(event);
     if (handleLinkReconnectEvent(event) || handleLinkCreationEvent(event) || handleImageResizeEvent(event) ||
         handleNodeLinkEvent(event) || handleNoteEditEvent(event) || handleNodeDragEvent(event)) return true;
-    return QGraphicsView::viewportEvent(event);
+    const bool handled = QGraphicsView::viewportEvent(event);
+    if (gestureGuard && (event->type() == QEvent::Show || event->type() == QEvent::Resize ||
+                         event->type() == QEvent::EnabledChange) && isCameraReady())
+        emit cameraReady();
+    return handled;
 }
 void MindMapView::setMimeDataPredicate(MimeDataPredicate predicate) {
     mimeDataPredicate = std::move(predicate);
@@ -2474,6 +2478,23 @@ void MindMapView::centerNode(const QString &id) {
         }
     }
 }
+std::optional<QPointF> MindMapView::cameraCenter() const {
+    if (pendingFit || pendingCenter || viewport()->size().isEmpty() || !scene() ||
+        !scene()->sceneRect().isValid()) return std::nullopt;
+    return sceneCenter(*this, viewport()->size());
+}
+bool MindMapView::isCameraReady() const {
+    return !pendingFit && !pendingCenter && viewport()->isVisible() && viewport()->isEnabled() &&
+        viewport()->width() > 4 && viewport()->height() > 4 && scene() && scene()->sceneRect().isValid();
+}
+void MindMapView::setCameraCenter(const QPointF &center) {
+    if (!isCameraReady() || !std::isfinite(center.x()) || !std::isfinite(center.y())) return;
+    // A stale center must not expand the scroll range into empty space.
+    const QRectF bounds = scene()->sceneRect();
+    preserveCenter({std::clamp(center.x(), bounds.left(), bounds.right()),
+                    std::clamp(center.y(), bounds.top(), bounds.bottom())});
+    updateTopicEditorGeometry();
+}
 void MindMapView::fitContents() { fit(ZoomMode::Page); }
 void MindMapView::fitWidth() { fit(ZoomMode::Width); }
 void MindMapView::fit(ZoomMode mode) {
@@ -2510,8 +2531,10 @@ void MindMapView::fit(ZoomMode mode) {
     }
     updateTopicEditorGeometry();
     positionSelectionWidget();
+    const QPointer<MindMapView> guard(this);
     if (previousMode != mode || !qFuzzyCompare(previous, transform().m11()))
         emit zoomChanged(transform().m11(), true);
+    if (guard && isCameraReady()) emit cameraReady();
 }
 void MindMapView::zoom(qreal factor) {
     clearLinkReconnect();
@@ -3304,12 +3327,17 @@ void MindMapView::schedulePendingCamera() {
     QTimer::singleShot(0, this, [this] {
         cameraScheduled = false;
         if (!isVisible() || viewport()->width() <= 0 || viewport()->height() <= 0) return;
+        const QPointer<MindMapView> guard(this);
         if (pendingCenter) {
             const QPointF center = *pendingCenter;
             pendingCenter.reset();
             preserveCenter(center);
             updateTopicEditorGeometry();
-        } else if (pendingFit) fit(currentZoomMode);
+        } else if (pendingFit) {
+            fit(currentZoomMode);
+            return; // fit() publishes readiness after the final placement.
+        }
+        if (guard && isCameraReady()) emit cameraReady();
     });
 }
 void MindMapView::resizeEvent(QResizeEvent *event) {

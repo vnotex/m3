@@ -83,6 +83,7 @@ public:
     bool revealNode(const QString &id);
     FindResult findText(const QString &text, Qt::CaseSensitivity sensitivity, bool backward, bool incremental);
     void clearFind();
+    bool isNodeVisible(const QString &id) const { return visibleNodes.contains(id); }
     bool selectNode(const QString &id);
     bool toggleNodeSelection(const QString &id);
     bool selectLink(const QString &id);

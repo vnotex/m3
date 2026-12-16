@@ -2321,6 +2321,7 @@ public:
                 controller->updateNodeProperties(id,
                     QJsonDocument(QJsonObject{{QStringLiteral("image"), image}}).toJson(QJsonDocument::Compact));
             });
+        QObject::connect(view, &MindMapView::cameraReady, editor, &MindMapEditor::cameraReady);
         QObject::connect(view, &MindMapView::nodeMoveRequested, controller, &MindMapController::moveNode);
         QObject::connect(view, &MindMapView::linkPicked, controller, &MindMapController::selectLink);
         QObject::connect(view, &MindMapView::emptyPicked, controller, &MindMapController::clearSelection);
@@ -2602,6 +2603,7 @@ FindResult MindMapEditor::findText(const QString &text, Qt::CaseSensitivity sens
     return d->controller->findText(text, sensitivity, backward, incremental);
 }
 void MindMapEditor::clearFind() { d->controller->clearFind(); }
+bool MindMapEditor::isNodeVisible(const QString &id) const { return d->controller->isNodeVisible(id); }
 bool MindMapEditor::selectNode(const QString &id) { return d->controller->selectNode(id); }
 bool MindMapEditor::selectLink(const QString &id) { return d->controller->selectLink(id); }
 void MindMapEditor::clearSelection() { d->controller->clearSelection(); }
@@ -2621,6 +2623,9 @@ qreal MindMapEditor::zoomFactor() const { return d->view->transform().m11(); }
 bool MindMapEditor::isZoomFit() const { return d->view->isZoomFit(); }
 void MindMapEditor::zoom(qreal factor) { d->view->zoom(factor); }
 void MindMapEditor::resetZoom() { d->view->resetZoom(); }
+std::optional<QPointF> MindMapEditor::cameraCenter() const { return d->view->cameraCenter(); }
+bool MindMapEditor::isCameraReady() const { return d->view->isCameraReady(); }
+void MindMapEditor::setCameraCenter(const QPointF &center) { d->view->setCameraCenter(center); }
 void MindMapEditor::scrollSteps(int horizontal, int vertical) { d->view->scrollSteps(horizontal, vertical); }
 bool MindMapEditor::focusRoot() {
     const QPointer<MindMapEditor> guard(this);
