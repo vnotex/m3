@@ -13726,7 +13726,85 @@ static void configuration_case() {
     CHECK(exported(editor) == retained && changed.size() == 6);
 }
 
+static void tag_completion_case() {
+    RawLabelEditor editor;
+    CHECK(editor.loadJson(QByteArray(R"({"schemaVersion":1,"rootId":"r","orphanIds":["o"],"nodes":[
+        {"id":"r","topic":"Root","children":["a","b"],"tags":["keep","Shared"]},
+        {"id":"a","topic":"Alpha","tags":["keep","old","tail"]},
+        {"id":"b","topic":"Branch","children":["c"]},
+        {"id":"c","topic":"Hidden","tags":["Project Blue","Shared"]},
+        {"id":"o","topic":"Orphan","tags":["Urgent"," ","not,one"]}]})")));
+    CHECK(editor.setExpanded(QStringLiteral("b"), false) && editor.selectNode(QStringLiteral("a")));
+    showEditor(editor);
+    expandProperties(editor);
+    auto *field = editor.findChild<QLineEdit *>(QStringLiteral("nodeTags"));
+    auto *scroll = editor.findChild<QScrollArea *>();
+    CHECK(field && scroll);
+    scroll->ensureWidgetVisible(field);
+    field->setFocus(); pump();
+    const auto values = [&] { return record(exported(editor), "nodes", QStringLiteral("a")).at("tags"); };
+    const auto suggestions = [] {
+        QAbstractItemView *list = nullptr;
+        CHECK(QTest::qWaitFor([&] {
+            list = qobject_cast<QAbstractItemView *>(QApplication::activePopupWidget());
+            return list && list->isVisible();
+        }));
+        return list;
+    };
+    field->setSelection(6, 3);
+    QTest::keyClicks(field, "bLu"); pump();
+    auto *list = suggestions();
+    CHECK(list->model()->rowCount() == 1);
+    CHECK(list->model()->index(0, 0).data().toString() == QStringLiteral("Project Blue"));
+    QTest::keyClick(list, Qt::Key_Escape); pump();
+    CHECK(!list->isVisible() && field->isVisible() && field->hasFocus());
+    QTest::keyClick(field, Qt::Key_Down);
+    CHECK(suggestions()->currentIndex().isValid() && values() == Json::array({"keep", "bLu", "tail"}));
+    QTest::keyClick(list, Qt::Key_Return); pump();
+    CHECK(field->text() == QStringLiteral("keep, Project Blue, tail"));
+    CHECK(values() == Json::array({"keep", "Project Blue", "tail"}));
+    CHECK(editor.undo() && values() == Json::array({"keep", "bLu", "tail"}));
+    CHECK(editor.redo() && values() == Json::array({"keep", "Project Blue", "tail"}));
+    editor.collapseNodeProperties();
+    CHECK(contextMenu(editor, labelPoint(editor, QStringLiteral("Alpha")), [&](QMenu &menu) {
+        auto &action = textAction(menu, {QStringLiteral("Add Tags")});
+        QTest::mouseClick(&menu, Qt::LeftButton, Qt::NoModifier, menu.actionGeometry(&action).center());
+    }));
+    auto *input = editor.findChild<QLineEdit *>(QStringLiteral("popupNodeTags"));
+    list = suggestions();
+    CHECK(input && input->hasFocus());
+    CHECK(list->model()->rowCount() == 2);
+    CHECK(list->model()->index(0, 0).data().toString() == QStringLiteral("Shared"));
+    const auto orphan = list->model()->index(1, 0);
+    CHECK(orphan.data().toString() == QStringLiteral("Urgent"));
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, list->visualRect(orphan).center());
+    pump();
+    CHECK(input->isVisible() && input->text() == QStringLiteral("keep, Project Blue, tail, Urgent, "));
+    CHECK(values() == Json::array({"keep", "Project Blue", "tail", "Urgent"}));
+    QTest::keyClicks(input, "new tag");
+    QTest::keyClick(input, Qt::Key_Return); pump();
+    CHECK(!input->isVisible() && values() == Json::array({"keep", "Project Blue", "tail", "Urgent", "new tag"}));
+    shortcut(editor, Qt::Key_T);
+    CHECK(suggestions()->model()->rowCount() == 1);
+    CHECK(editor.selectNode(QStringLiteral("r")));
+    CHECK(!list->isVisible() && !input->isVisible());
+    editor.activateWindow();
+    expandProperties(editor);
+    scroll->ensureWidgetVisible(field);
+    field->setFocus(); pump();
+    CHECK(QTest::qWaitFor([&] { return field->hasFocus(); }));
+    field->end(false);
+    QTest::keyClicks(field, ", ");
+    list = suggestions();
+    CHECK(list->model()->rowCount() == 4);
+    editor.setReadOnly(true);
+    CHECK(!list->isVisible());
+    QTest::keyClick(field, Qt::Key_Down);
+    CHECK(!QApplication::activePopupWidget());
+}
+
 static void node_shortcuts_case() {
+    tag_completion_case();
     auto jsonNode = [](Json &doc, const char *id) -> Json & {
         for (auto &entry : doc.at("nodes")) if (entry.at("id") == id) return entry;
         throw std::runtime_error("Missing shortcut fixture node");

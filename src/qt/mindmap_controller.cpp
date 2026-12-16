@@ -1624,6 +1624,24 @@ std::vector<NodeChoice> MindMapController::choices() {
     } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); }
     return result;
 }
+QStringList MindMapController::tagCandidates() {
+    try {
+        const auto data = Json::parse(currentSnapshot.constData(), currentSnapshot.constData() + currentSnapshot.size());
+        const auto selected = utf8(selectedNodeId());
+        QSet<QString> tags;
+        for (const auto &node : data.at("nodes")) {
+            // The selected node is already in the input, including any partial edits.
+            if (node.at("id") == selected) continue;
+            for (const auto &tag : node.at("tags")) {
+                const QString value = string(tag).trimmed();
+                if (!value.isEmpty() && !value.contains(QLatin1Char(','))) tags.insert(value);
+            }
+        }
+        QStringList values = tags.values();
+        values.sort();
+        return values;
+    } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); return {}; }
+}
 NodeProperties MindMapController::nodeProperties(const QString &id) {
     if (!model || id.isEmpty()) return {};
     try {

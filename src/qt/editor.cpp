@@ -10,6 +10,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDialog>
 #include <QDir>
 #include <QDialogButtonBox>
@@ -44,6 +45,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
+#include <QStringListModel>
 #include <functional>
 #include <QTextBrowser>
 #include <QToolButton>
@@ -407,6 +409,136 @@ QStringList commaValues(const QString &text) {
     }
     return values;
 }
+class TagLineEdit final : public QLineEdit {
+public:
+    TagLineEdit(QWidget *parent, MindMapController *model, std::function<void(const QJsonObject &)> apply)
+        : QLineEdit(parent), controller(model) {
+        // QLineEdit::setCompleter would replace the whole comma-separated field.
+        suggestions.setWidget(this);
+        auto *list = suggestions.popup();
+        // InputMenu treats clicks on an unowned popup as outside presses.
+        list->setParent(this, list->windowFlags());
+        connect(&suggestions, QOverload<const QString &>::of(&QCompleter::activated), this, &TagLineEdit::choose);
+        connect(this, &QLineEdit::textEdited, this, [this] { if (!inserting) suggest(); });
+        connect(this, &QLineEdit::cursorPositionChanged, this, [this](int, int position) {
+            if (suggestions.popup()->isVisible() && position != suggestedAt) suggest();
+        });
+        connect(this, &QLineEdit::textChanged, this, [this, apply](const QString &text) {
+            // Only this one synchronous change leaves all other nodes' tags intact.
+            const QScopedValueRollback<quint64> guard(ownRevision, controller->revision() + 1);
+            apply({{QStringLiteral("tags"), QJsonArray::fromStringList(commaValues(text))}});
+        });
+        connect(model, &MindMapController::selectionChanged, this, &TagLineEdit::invalidate);
+        connect(model, &MindMapController::documentChanged, this, [this] {
+            if (controller->revision() != ownRevision || controller->documentGeneration() != generation) invalidate();
+        });
+    }
+protected:
+    void showEvent(QShowEvent *event) override {
+        openingMenu = qobject_cast<QMenu *>(window()) != nullptr;
+        QLineEdit::showEvent(event);
+    }
+    void focusInEvent(QFocusEvent *event) override {
+        QLineEdit::focusInEvent(event);
+        // InputMenu may still be adjusting its position and activating its window.
+        if (openingMenu) {
+            openingMenu = false;
+            QTimer::singleShot(0, this, &TagLineEdit::suggest);
+        }
+    }
+private:
+    void suggest() {
+        if (!hasFocus() || !isVisible() || !isEnabled() || isReadOnly()) return;
+        if (!candidates) {
+            generation = controller->documentGeneration();
+            candidates = controller->tagCandidates();
+        }
+        const auto range = tokenRange();
+        const QString query = text().mid(range.first, range.second - range.first);
+        const auto used = commaValues(text());
+        QStringList matches;
+        for (const auto &tag : *candidates)
+            if (tag.contains(query, Qt::CaseInsensitive) && !used.contains(tag)) matches.append(tag);
+        suggestedAt = cursorPosition();
+        entries.setStringList(matches);
+        suggestions.complete();
+    }
+protected:
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        QLineEdit::mouseReleaseEvent(event);
+        if (event->button() == Qt::LeftButton && !hasSelectedText()) suggest();
+    }
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::EnabledChange || event->type() == QEvent::ReadOnlyChange)
+            suggestions.popup()->hide();
+        if (event->type() == QEvent::ShortcutOverride && suggestions.popup()->isVisible()) {
+            const int key = static_cast<QKeyEvent *>(event)->key();
+            if (key == Qt::Key_Escape || key == Qt::Key_Return || key == Qt::Key_Enter ||
+                key == Qt::Key_Up || key == Qt::Key_Down) {
+                event->accept();
+                return true;
+            }
+        }
+        return QLineEdit::event(event);
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        auto *list = suggestions.popup();
+        const int key = event->key();
+        if (key == Qt::Key_Down && !list->isVisible()) suggest();
+        if (list->isVisible()) {
+            if (key == Qt::Key_Up || key == Qt::Key_Down) {
+                QCoreApplication::sendEvent(list, event);
+                return;
+            }
+            if (key == Qt::Key_Escape) {
+                list->hide();
+                event->accept();
+                return;
+            }
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+                const auto index = list->currentIndex();
+                list->hide();
+                if (index.isValid()) {
+                    event->accept();
+                    choose(index.data().toString());
+                    return;
+                }
+            }
+        }
+        QLineEdit::keyPressEvent(event);
+    }
+private:
+    MindMapController *controller;
+    QStringListModel entries;
+    QCompleter suggestions{&entries};
+    std::optional<QStringList> candidates;
+    quint64 generation = 0, ownRevision = 0;
+    int suggestedAt = 0;
+    bool inserting = false, openingMenu = false;
+    void invalidate() {
+        candidates.reset();
+        suggestions.popup()->hide();
+    }
+    QPair<int, int> tokenRange() const {
+        const QString value = text();
+        const int caret = cursorPosition();
+        int start = caret ? int(value.lastIndexOf(QLatin1Char(','), caret - 1)) + 1 : 0;
+        int end = int(value.indexOf(QLatin1Char(','), caret));
+        if (end < 0) end = int(value.size());
+        while (start < end && value[start].isSpace()) ++start;
+        while (end > start && value[end - 1].isSpace()) --end;
+        return {start, end};
+    }
+    void choose(const QString &tag) {
+        if (!candidates || !isVisible() || !isEnabled() || isReadOnly()) return;
+        const auto range = tokenRange();
+        const bool last = text().indexOf(QLatin1Char(','), cursorPosition()) < 0;
+        const QScopedValueRollback<bool> guard(inserting, true);
+        suggestions.popup()->hide();
+        setSelection(range.first, (last ? int(text().size()) : range.second) - range.first);
+        insert(last ? tag + QStringLiteral(", ") : tag);
+    }
+};
 } // namespace
 
 QMenu *createColorMenu(QWidget *parent, const QString &autoToolTip,
@@ -573,7 +705,8 @@ public:
             fields->addRow(caption, input);
             return input;
         };
-        tags = line("nodeTags", tr("&Tags") + QLatin1Char(' '), tr("Tags"));
+        tags = line("nodeTags", tr("&Tags") + QLatin1Char(' '), tr("Tags"),
+                    new TagLineEdit(body, model, [this](const QJsonObject &patch) { apply(patch); }));
         icons = new EmojiLineEdit(body);
         line("nodeIcons", tr("&Icons"), tr("Icons"), icons);
         url = new QLineEdit(body);
@@ -650,9 +783,6 @@ public:
                         {QStringLiteral("fontStyle"), QJsonValue(QJsonValue::Null)},
                         {QStringLiteral("color"), QJsonValue(QJsonValue::Null)},
                         {QStringLiteral("background"), QJsonValue(QJsonValue::Null)}});
-        });
-        connect(tags, &QLineEdit::textChanged, this, [this](const QString &text) {
-            apply({{QStringLiteral("tags"), QJsonArray::fromStringList(commaValues(text))}});
         });
         connect(icons, &QLineEdit::textChanged, this, [this](const QString &text) {
             apply({{QStringLiteral("icons"), QJsonArray::fromStringList(commaValues(text))}});
@@ -1418,7 +1548,9 @@ public:
         auto *content = new QWidget(menu);
         auto *layout = new QVBoxLayout(content);
         layout->setContentsMargins(8, 8, 8, 8);
-        popupTags = new QLineEdit(content);
+        popupTags = new TagLineEdit(content, controller, [this](const QJsonObject &patch) {
+            applyPopup(tagsPopup, patch, false);
+        });
         popupTags->setObjectName(QStringLiteral("popupNodeTags"));
         popupTags->setAccessibleName(QCoreApplication::translate("m3::qt::NodePropertiesPanel", "Tags"));
         popupTags->setPlaceholderText(QCoreApplication::translate("m3::qt::NodePropertiesPanel", "Separate with commas"));
@@ -1427,9 +1559,6 @@ public:
         menu->input = popupTags;
         tagsPopup.content = content;
         connectPopup(tagsPopup, "tagsPopup");
-        QObject::connect(popupTags, &QLineEdit::textChanged, host, [this](const QString &text) {
-            applyPopup(tagsPopup, {{QStringLiteral("tags"), QJsonArray::fromStringList(commaValues(text))}}, false);
-        });
         QObject::connect(popupTags, &QLineEdit::returnPressed, host, [this] {
             applyPopup(tagsPopup, {{QStringLiteral("tags"), QJsonArray::fromStringList(commaValues(popupTags->text()))}}, true);
         });

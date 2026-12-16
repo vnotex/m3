@@ -93,6 +93,7 @@ public:
     bool setLayoutDirection(MindMapEditor::LayoutDirection direction);
     MindMapEditor::LayoutDirection layoutDirection() const { return direction; }
     std::vector<NodeChoice> choices();
+    QStringList tagCandidates();
     NodeProperties nodeProperties(const QString &id);
     LinkPresentation linkChoice(const QString &id);
     void refreshAppearance();
