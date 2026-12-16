@@ -409,6 +409,31 @@ QStringList commaValues(const QString &text) {
 }
 } // namespace
 
+QMenu *createColorMenu(QWidget *parent, const QString &autoToolTip,
+                       std::function<QColor()> currentColor, std::function<void(const QColor &)> apply) {
+    auto *menu = new ColorMenu(parent);
+    QObject::connect(menu, &QMenu::aboutToShow, menu,
+                     [menu, autoToolTip, currentColor = std::move(currentColor),
+                      apply = std::move(apply)]() mutable {
+        // Avoid constructing a grid of buttons for every unopened toolbar menu.
+        if (!menu->palette) {
+            initializeM3Resources();
+            auto choose = [menu, apply = std::move(apply)](const QJsonValue &value) {
+                if (!menu->isVisible() || !menu->isEnabled()) return;
+                const QPointer<QMenu> guard(menu);
+                apply(value.isNull() ? QColor() : QColor(value.toString()));
+                if (guard) menu->hide();
+            };
+            menu->palette = new NodeColorPalette(menu, QString(), std::move(choose));
+            auto *action = new QWidgetAction(menu);
+            action->setDefaultWidget(menu->palette);
+            menu->addAction(action);
+        }
+        menu->palette->setColor(currentColor(), autoToolTip);
+    });
+    return menu;
+}
+
 class MindMapEditor::NodePropertiesPanel final : public QFrame {
     Q_DECLARE_TR_FUNCTIONS(m3::qt::NodePropertiesPanel)
 public:

@@ -145,6 +145,12 @@ class QRectF;
 // Reset appearance clears only font/text/fill, preserving branchColor and opaque
 // style data. Imported invalid values remain unchanged until explicitly edited.
 namespace m3::qt {
+// Standalone toolbar palette, owned by parent. Query the current color on each
+// opening; selecting Auto passes an invalid QColor. Dismissal makes no change.
+M3_QT_API QMenu *createColorMenu(QWidget *parent, const QString &autoToolTip,
+                                 std::function<QColor()> currentColor,
+                                 std::function<void(const QColor &)> apply);
+
 struct OutlineEntry { QString id; QString topic; int level = 1; };
 struct FindResult { int totalMatches = 0; int currentMatch = -1; };
 struct SourceEdit {
