@@ -6,7 +6,7 @@
 
 A C++17 mind-map library with a public C API and an optional Qt Widgets editor. Use the Qt-free core in your application, or embed the editor to work with maps visually.
 
-![m3 Qt demo showing a project mind map with editable, styled branches](pics/screenshot.png)
+<img width="3256" height="2010" alt="image" src="https://github.com/user-attachments/assets/7049e2a1-a4a4-4108-9d99-809959c9fd71" />
 
 ## Features
 
